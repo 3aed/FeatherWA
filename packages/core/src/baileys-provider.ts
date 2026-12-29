@@ -4,11 +4,13 @@ import makeWASocket, {
   DisconnectReason,
   initAuthCreds,
   makeCacheableSignalKeyStore,
+  proto,
   type AuthenticationCreds,
   type AuthenticationState,
   type CacheStore,
   type SignalDataSet,
   type SignalDataTypeMap,
+  type WAMessageKey,
   type WASocket,
 } from 'baileys';
 import {
@@ -25,10 +27,14 @@ import {
 import type { EncryptedAuthStore } from '@featherwa/storage';
 import type { ProviderEventHandler, WhatsAppProvider } from './provider.js';
 
+export { proto } from 'baileys';
+
 export interface BaileysProviderOptions {
   readonly authStore: EncryptedAuthStore;
   readonly logger: Logger;
   readonly connectTimeoutMs?: number;
+  readonly retryMessageTtlMs?: number;
+  readonly maxRetryMessagesPerSession?: number;
 }
 
 /**
@@ -43,6 +49,8 @@ export class BaileysProvider implements WhatsAppProvider {
   private readonly authStore: EncryptedAuthStore;
   private readonly logger: Logger;
   private readonly connectTimeoutMs: number;
+  private readonly retryMessageTtlMs: number;
+  private readonly maxRetryMessagesPerSession: number;
   private readonly sockets = new Map<string, WASocket>();
   private readonly connectedSessions = new Set<string>();
   private readonly retryCaches = new Map<string, BoundedBaileysCache>();
@@ -54,6 +62,8 @@ export class BaileysProvider implements WhatsAppProvider {
     this.authStore = options.authStore;
     this.logger = options.logger.child({ component: 'BaileysProvider' });
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
+    this.retryMessageTtlMs = options.retryMessageTtlMs ?? 24 * 60 * 60_000;
+    this.maxRetryMessagesPerSession = options.maxRetryMessagesPerSession ?? 500;
   }
 
   public onEvent(handler: ProviderEventHandler): () => void {
@@ -89,6 +99,9 @@ export class BaileysProvider implements WhatsAppProvider {
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
       msgRetryCounterCache: retryCache,
+      getMessage: (key: WAMessageKey): Promise<proto.IMessage | undefined> => {
+        return Promise.resolve(this.retrieveRetryMessage(sessionId, key));
+      },
     });
 
     this.sockets.set(sessionId, sock);
@@ -321,12 +334,47 @@ export class BaileysProvider implements WhatsAppProvider {
       });
     }
 
+    const sentId = result?.key.id;
+    const sentProto = result?.message;
+    if (sentId !== undefined && sentId !== null && sentProto !== undefined && sentProto !== null) {
+      try {
+        const bytes = proto.Message.encode(sentProto).finish();
+        this.authStore.saveRetryMessage(
+          sessionId,
+          sentId,
+          message.to,
+          bytes,
+          this.retryMessageTtlMs,
+          this.maxRetryMessagesPerSession,
+        );
+      } catch (err) {
+        this.logger.warn({ err, sessionId, messageId: sentId }, 'Failed to persist retry message');
+      }
+    }
+
     return {
-      messageId: result?.key.id ?? '',
+      messageId: sentId ?? '',
       sessionId,
       to: message.to,
       timestamp: Date.now(),
     };
+  }
+
+  private retrieveRetryMessage(sessionId: string, key: WAMessageKey): proto.IMessage | undefined {
+    const messageId = key.id;
+    if (messageId === undefined || messageId === null || messageId.length === 0) {
+      return undefined;
+    }
+    try {
+      const raw = this.authStore.loadRetryMessage(sessionId, messageId);
+      if (raw === undefined) {
+        return undefined;
+      }
+      return proto.Message.decode(raw);
+    } catch (err) {
+      this.logger.warn({ err, sessionId, messageId }, 'Failed to decode persisted retry message');
+      return undefined;
+    }
   }
 
   public async dispose(): Promise<void> {

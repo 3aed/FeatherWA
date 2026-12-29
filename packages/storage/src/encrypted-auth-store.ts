@@ -86,4 +86,26 @@ export class EncryptedAuthStore {
   public clear(sessionId: string): void {
     this.storage.clearAuthState(sessionId);
   }
+
+  public saveRetryMessage(
+    sessionId: string,
+    messageId: string,
+    remoteJid: string,
+    protoBytes: Uint8Array,
+    ttlMs = 24 * 60 * 60_000,
+    maxPerSession = 500,
+  ): void {
+    const aad = `msg:${sessionId}:${messageId}`;
+    const encrypted = encryptAes256Gcm(Buffer.from(protoBytes), this.encryptionKey, aad);
+    this.storage.saveRetryMessage(sessionId, messageId, remoteJid, encrypted, ttlMs, maxPerSession);
+  }
+
+  public loadRetryMessage(sessionId: string, messageId: string): Buffer | undefined {
+    const encrypted = this.storage.getRetryMessage(sessionId, messageId);
+    if (encrypted === undefined) {
+      return undefined;
+    }
+    const aad = `msg:${sessionId}:${messageId}`;
+    return decryptAes256Gcm(encrypted, this.encryptionKey, aad);
+  }
 }
