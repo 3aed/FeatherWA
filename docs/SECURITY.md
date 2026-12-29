@@ -29,6 +29,13 @@
 - `pnpm audit` verified **0 known vulnerabilities** across all workspace dependencies (`baileys@7.3.1` pinned, `hono@^5.0.6`, `@hono/node-server@^2.2.0`, `zod@^4.6.6`, `vitest@^5.1.2`).
 - See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the full Phase 4 security audit report.
 
+### Opt-In Local Webhook Allowlist & Docker Reverse Proxy
+
+- By default, `FEATHERWA_WEBHOOK_ALLOWED_ORIGINS` is empty and all private/loopback webhook destinations are blocked.
+- To integrate with a local service (e.g. local n8n or Docker internal service), an administrator may explicitly set `FEATHERWA_WEBHOOK_ALLOWED_ORIGINS=http://localhost:5678,http://n8n:5678`.
+- Matching requires exact scheme, hostname, and port; cloud metadata (`169.254.0.0/16`), `0.0.0.0/8`, redirects, and media download URLs are never exempted.
+- `docker-compose.yml` binds port `3000` to `127.0.0.1:3000:3000` by default. For external access, place FeatherWA behind an HTTPS reverse proxy (Caddy, Nginx, or Traefik) rather than exposing plain HTTP directly.
+
 ## 6. Backup, Recovery & Log Rotation
 
 - **Safe SQLite Backup (while WAL is active)**: Use SQLite's online backup command rather than copying raw `-wal`/`-shm` files mid-write:

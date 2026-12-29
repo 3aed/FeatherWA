@@ -1,5 +1,11 @@
 import { serve } from '@hono/node-server';
-import { createLogger, envSchema, parseApiKeysMap, parseEncryptionKey } from '@featherwa/shared';
+import {
+  createLogger,
+  envSchema,
+  parseAllowedWebhookOrigins,
+  parseApiKeysMap,
+  parseEncryptionKey,
+} from '@featherwa/shared';
 import { EncryptedAuthStore, SqliteStorageAdapter } from '@featherwa/storage';
 import {
   BaileysProvider,
@@ -16,6 +22,7 @@ function main(): void {
   const env = envSchema.parse(process.env);
   const encryptionKey = parseEncryptionKey(env.FEATHERWA_ENCRYPTION_KEY);
   const apiKeys = parseApiKeysMap(env.FEATHERWA_API_KEYS);
+  const allowedWebhookOrigins = parseAllowedWebhookOrigins(env.FEATHERWA_WEBHOOK_ALLOWED_ORIGINS);
 
   const logger = createLogger({ level: env.LOG_LEVEL, name: 'featherwa-server' });
 
@@ -47,6 +54,7 @@ function main(): void {
     provider,
     eventBus,
     logger,
+    storage,
   });
 
   const webhookDispatcher = new WebhookDispatcher({
@@ -55,6 +63,7 @@ function main(): void {
     logger,
     timeoutMs: env.FEATHERWA_WEBHOOK_TIMEOUT_MS,
     maxRetries: env.FEATHERWA_WEBHOOK_MAX_RETRIES,
+    allowedOrigins: allowedWebhookOrigins,
   });
 
   const resourceMonitor = new ResourceMonitor(sessionManager, {
@@ -80,6 +89,7 @@ function main(): void {
     logger,
     apiKeys,
     enableDocsUi: env.FEATHERWA_ENABLE_DOCS_UI,
+    allowedWebhookOrigins,
   });
 
   webhookDispatcher.recoverPending();

@@ -28,18 +28,22 @@ export interface WebhookDispatcherOptions {
   readonly maxPendingPerSession?: number;
   readonly maxRetryTimers?: number;
   readonly recoveryIntervalMs?: number;
+  readonly allowedOrigins?: ReadonlySet<string>;
   readonly httpDeliver?: WebhookHttpDeliverFn;
 }
 
-const defaultHttpDeliver: WebhookHttpDeliverFn = async (url, headers, body, timeoutMs) => {
-  return safeHttpRequest(url, {
-    method: 'POST',
-    headers,
-    body,
-    timeoutMs,
-    maxResponseBytes: 4096,
-  });
-};
+function createDefaultHttpDeliver(allowedOrigins?: ReadonlySet<string>): WebhookHttpDeliverFn {
+  return async (url, headers, body, timeoutMs) => {
+    return safeHttpRequest(url, {
+      method: 'POST',
+      headers,
+      body,
+      timeoutMs,
+      maxResponseBytes: 4096,
+      ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
+    });
+  };
+}
 
 /**
  * Durable, SQLite-backed webhook dispatcher with at-least-once delivery semantics,
@@ -71,7 +75,7 @@ export class WebhookDispatcher {
     this.maxPendingPerSession = options.maxPendingPerSession ?? 1_000;
     this.maxRetryTimers = options.maxRetryTimers ?? 1_000;
     this.recoveryIntervalMs = options.recoveryIntervalMs ?? 5_000;
-    this.httpDeliver = options.httpDeliver ?? defaultHttpDeliver;
+    this.httpDeliver = options.httpDeliver ?? createDefaultHttpDeliver(options.allowedOrigins);
     this.queue = new BoundedQueue<WebhookDeliveryRecord>(
       options.maxQueueSize ?? 1_000,
       'drop-oldest',

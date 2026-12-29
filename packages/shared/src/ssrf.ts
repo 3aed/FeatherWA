@@ -89,11 +89,60 @@ export interface ResolvedAddress {
   readonly family: 4 | 6;
 }
 
+export interface OutboundUrlOptions {
+  readonly allowedOrigins?: ReadonlySet<string>;
+}
+
+/**
+ * Returns true if the IP is cloud metadata (169.254.0.0/16), unspecified (0.0.0.0/8, ::),
+ * CGNAT, multicast, link-local IPv6, or other always-blocked reserved ranges.
+ */
+export function isAlwaysBlockedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase();
+  const ipVersion = isIP(ip);
+  if (ipVersion === 0) return true;
+
+  if (ipVersion === 4) {
+    const ipInt = ipv4ToInt(ip);
+    if (ipInt === null) return true;
+    return (
+      inCidr4(ipInt, '0.0.0.0', 8) ||
+      inCidr4(ipInt, '100.64.0.0', 10) ||
+      inCidr4(ipInt, '169.254.0.0', 16) ||
+      inCidr4(ipInt, '192.0.0.0', 24) ||
+      inCidr4(ipInt, '192.0.2.0', 24) ||
+      inCidr4(ipInt, '198.18.0.0', 15) ||
+      inCidr4(ipInt, '198.51.100.0', 24) ||
+      inCidr4(ipInt, '203.0.113.0', 24) ||
+      inCidr4(ipInt, '224.0.0.0', 4) ||
+      inCidr4(ipInt, '240.0.0.0', 4)
+    );
+  }
+
+  const stripped = ip.split('%')[0] ?? ip;
+  if (stripped === '::') return true;
+  if (stripped.startsWith('::ffff:')) {
+    const mapped = stripped.slice('::ffff:'.length);
+    return isIP(mapped) === 4 ? isAlwaysBlockedIp(mapped) : true;
+  }
+  return (
+    stripped.startsWith('fe8') ||
+    stripped.startsWith('fe9') ||
+    stripped.startsWith('fea') ||
+    stripped.startsWith('feb') ||
+    stripped.startsWith('ff')
+  );
+}
+
 /**
  * Validates that an outbound URL uses http(s), has no embedded credentials,
- * does not target internal hostnames, and resolves exclusively to public IPs.
+ * does not target internal hostnames (unless exact origin is allowlisted),
+ * and resolves exclusively to permitted IPs.
  */
-export async function assertSafeOutboundUrl(rawUrl: string): Promise<{
+export async function assertSafeOutboundUrl(
+  rawUrl: string,
+  options?: OutboundUrlOptions,
+): Promise<{
   url: URL;
   addresses: ResolvedAddress[];
 }> {
@@ -112,20 +161,28 @@ export async function assertSafeOutboundUrl(rawUrl: string): Promise<{
   }
 
   const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const effectivePort = url.port || (url.protocol === 'https:' ? '443' : '80');
+  const normalizedOrigin = `${url.protocol}//${hostname}:${effectivePort}`;
+  const isAllowlisted = options?.allowedOrigins?.has(normalizedOrigin) === true;
+
   if (
     hostname.length === 0 ||
-    BLOCKED_HOSTNAMES.has(hostname) ||
-    hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') ||
-    hostname.endsWith('.internal')
+    (!isAllowlisted &&
+      (BLOCKED_HOSTNAMES.has(hostname) ||
+        hostname.endsWith('.localhost') ||
+        hostname.endsWith('.local') ||
+        hostname.endsWith('.internal')))
   ) {
     throw new ValidationError('Outbound URL targets a blocked internal hostname');
   }
 
+  const checkIp = (ip: string): boolean =>
+    isAllowlisted ? isAlwaysBlockedIp(ip) : isPrivateOrReservedIp(ip);
+
   const ipVersion = isIP(hostname);
   if (ipVersion !== 0) {
-    if (isPrivateOrReservedIp(hostname)) {
-      throw new ValidationError('Outbound URL targets a private or reserved IP address');
+    if (checkIp(hostname)) {
+      throw new ValidationError('Outbound URL targets a blocked IP address');
     }
     return {
       url,
@@ -146,8 +203,8 @@ export async function assertSafeOutboundUrl(rawUrl: string): Promise<{
 
   const validated: ResolvedAddress[] = [];
   for (const record of records) {
-    if (isPrivateOrReservedIp(record.address)) {
-      throw new ValidationError('Outbound URL resolves to a private or reserved IP address');
+    if (checkIp(record.address)) {
+      throw new ValidationError('Outbound URL resolves to a blocked IP address');
     }
     validated.push({
       address: record.address,
@@ -158,8 +215,14 @@ export async function assertSafeOutboundUrl(rawUrl: string): Promise<{
   return { url, addresses: validated };
 }
 
-export async function assertSafeWebhookUrl(rawUrl: string): Promise<URL> {
-  const { url } = await assertSafeOutboundUrl(rawUrl);
+export async function assertSafeWebhookUrl(
+  rawUrl: string,
+  allowedOrigins?: ReadonlySet<string>,
+): Promise<URL> {
+  const { url } = await assertSafeOutboundUrl(
+    rawUrl,
+    allowedOrigins !== undefined ? { allowedOrigins } : undefined,
+  );
   return url;
 }
 
@@ -191,6 +254,7 @@ export interface SafeHttpOptions {
   readonly body?: string | Buffer;
   readonly timeoutMs?: number;
   readonly maxResponseBytes?: number;
+  readonly allowedOrigins?: ReadonlySet<string>;
 }
 
 export interface SafeHttpResponse {
@@ -209,7 +273,10 @@ export async function safeHttpRequest(
   rawUrl: string,
   options: SafeHttpOptions,
 ): Promise<SafeHttpResponse> {
-  const { url, addresses } = await assertSafeOutboundUrl(rawUrl);
+  const { url, addresses } = await assertSafeOutboundUrl(
+    rawUrl,
+    options.allowedOrigins !== undefined ? { allowedOrigins: options.allowedOrigins } : undefined,
+  );
   const timeoutMs = options.timeoutMs ?? 5_000;
   const maxResponseBytes = options.maxResponseBytes ?? 65_536;
   const requestFn = url.protocol === 'https:' ? httpsRequest : httpRequest;

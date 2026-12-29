@@ -84,6 +84,7 @@ export const envSchema = z.object({
   FEATHERWA_MAX_SESSIONS: z.coerce.number().int().min(1).max(10000).default(50),
   FEATHERWA_WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
   FEATHERWA_WEBHOOK_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
+  FEATHERWA_WEBHOOK_ALLOWED_ORIGINS: z.string().default(''),
   FEATHERWA_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(7),
   FEATHERWA_ENABLE_DOCS_UI: z
     .enum(['true', 'false'])
@@ -155,8 +156,19 @@ export const upsertWebhookSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+const KNOWN_PLACEHOLDER_API_KEYS = new Set([
+  'replace-with-strong-api-key',
+  'changeme',
+  'secret',
+  'admin',
+  'test',
+  'password',
+  'ci-secret-key',
+]);
+
 /**
  * Parses `ownerId:apiKey,ownerId2:apiKey2` into a Map<apiKey, ownerId>.
+ * Rejects empty values, known insecure placeholders, and keys under 16 chars.
  */
 export function parseApiKeysMap(raw: string): Map<string, string> {
   const map = new Map<string, string>();
@@ -165,14 +177,53 @@ export function parseApiKeysMap(raw: string): Map<string, string> {
     if (!trimmed) continue;
     const colonIdx = trimmed.indexOf(':');
     if (colonIdx <= 0 || colonIdx === trimmed.length - 1) {
-      throw new Error('Each FEATHERWA_API_KEYS entry must be formatted as ownerId:apiKey');
+      throw new ValidationError(
+        'Each FEATHERWA_API_KEYS entry must be formatted as ownerId:apiKey',
+      );
     }
     const ownerId = trimmed.slice(0, colonIdx).trim();
     const apiKey = trimmed.slice(colonIdx + 1).trim();
+    if (KNOWN_PLACEHOLDER_API_KEYS.has(apiKey.toLowerCase()) || apiKey.length < 16) {
+      throw new ValidationError(
+        `API key for "${ownerId}" is insecure (must be >= 16 chars and not a placeholder)`,
+      );
+    }
     map.set(apiKey, ownerId);
   }
   if (map.size === 0) {
-    throw new Error('FEATHERWA_API_KEYS must contain at least one valid ownerId:apiKey pair');
+    throw new ValidationError(
+      'FEATHERWA_API_KEYS must contain at least one valid ownerId:apiKey pair',
+    );
   }
   return map;
+}
+
+/**
+ * Parses comma-separated exact webhook origins (e.g. "http://localhost:5678,http://n8n:5678").
+ * Empty by default; only exact scheme + hostname + port matches are permitted.
+ */
+export function parseAllowedWebhookOrigins(raw: string): ReadonlySet<string> {
+  const origins = new Set<string>();
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      throw new ValidationError(`Invalid FEATHERWA_WEBHOOK_ALLOWED_ORIGINS entry: "${trimmed}"`);
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new ValidationError(
+        `FEATHERWA_WEBHOOK_ALLOWED_ORIGINS entry must use http or https: "${trimmed}"`,
+      );
+    }
+    if (url.username !== '' || url.password !== '') {
+      throw new ValidationError('Allowed webhook origin must not contain credentials');
+    }
+    const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    origins.add(`${url.protocol}//${hostname}:${port}`);
+  }
+  return origins;
 }

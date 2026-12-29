@@ -2,6 +2,20 @@
 
 All notable changes to FeatherWA are documented in this file.
 
+## [0.1.0-beta.1] - 2026-12-29 (Pre-Release Hardening Audit)
+
+### Added
+
+- Baileys `getMessage` implementation backed by AES-256-GCM encrypted `message_retry_cache` (lossless protobuf serialization, bounded retention, strict session isolation).
+- Durable SQLite `idempotency_records` with canonical request fingerprinting, synchronous in-flight deduplication, `409 IDEMPOTENCY_CONFLICT`, and ambiguous network failure protection (`409 AMBIGUOUS_SEND_STATE`).
+- Administrator-only `FEATHERWA_WEBHOOK_ALLOWED_ORIGINS` opt-in allowlist for local webhook destinations (exact scheme/host/port, metadata still blocked, never applied to media downloads).
+
+### Changed
+
+- Aligned all workspace packages to `0.1.0-beta.1` (`0.1.0b1` for Python SDK).
+- Emptied secrets in `.env.example` and rejected known placeholder keys at startup.
+- Bound `docker-compose.yml` host port to `127.0.0.1:3000:3000` by default.
+
 ## [0.5.0] - 2026-12-29 (Phase 5 — Dashboard, SDKs & MCP Server)
 
 ### Added

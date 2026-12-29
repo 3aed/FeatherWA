@@ -34,6 +34,7 @@ export interface ApiDependencies {
   readonly rateLimitWindowMs?: number;
   readonly maxSsePerOwner?: number;
   readonly enableDocsUi?: boolean;
+  readonly allowedWebhookOrigins?: ReadonlySet<string>;
 }
 
 function createAuthMiddleware(
@@ -403,7 +404,7 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     if (!parsed.success) {
       throw new ValidationError('Invalid webhook payload', { issues: parsed.error.issues });
     }
-    await assertSafeWebhookUrl(parsed.data.url);
+    await assertSafeWebhookUrl(parsed.data.url, deps.allowedWebhookOrigins);
     const webhook = deps.storage.upsertWebhook({
       sessionId,
       url: parsed.data.url,
