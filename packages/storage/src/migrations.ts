@@ -79,6 +79,41 @@ export const MIGRATIONS: readonly Migration[] = [
         ON webhook_deliveries(session_id, status);
     `,
   },
+  {
+    version: 3,
+    name: 'retry_messages_and_idempotency',
+    upSql: `
+      CREATE TABLE IF NOT EXISTS message_retry_cache (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        remote_jid TEXT NOT NULL,
+        encrypted_proto BLOB NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, message_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_message_retry_expires
+        ON message_retry_cache(expires_at);
+
+      CREATE TABLE IF NOT EXISTS idempotency_records (
+        owner_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        idempotency_key TEXT NOT NULL,
+        request_fingerprint TEXT NOT NULL,
+        status TEXT NOT NULL,
+        receipt_json TEXT,
+        error_message TEXT,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, session_id, idempotency_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_idempotency_expires
+        ON idempotency_records(expires_at);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

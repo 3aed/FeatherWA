@@ -43,6 +43,21 @@ export interface EnqueueWebhookDeliveryInput {
   readonly nextAttemptAt: number;
 }
 
+export type IdempotencyRecordStatus = 'in_flight' | 'completed' | 'ambiguous_failure';
+
+export interface IdempotencyRecord {
+  readonly ownerId: string;
+  readonly sessionId: string;
+  readonly idempotencyKey: string;
+  readonly requestFingerprint: string;
+  readonly status: IdempotencyRecordStatus;
+  readonly receiptJson?: string;
+  readonly errorMessage?: string;
+  readonly expiresAt: number;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 /**
  * Persistence contract for FeatherWA.
  * Intentionally excludes message history storage to keep disk and memory minimal.
@@ -90,4 +105,43 @@ export interface StorageAdapter {
   getWebhookStats(sessionId: string): WebhookDeliveryStats;
   listWebhookDeadLetters(sessionId: string, limit?: number): WebhookDeliveryRecord[];
   pruneWebhookDeliveries(olderThanMs: number): number;
+
+  saveRetryMessage(
+    sessionId: string,
+    messageId: string,
+    remoteJid: string,
+    encryptedProto: Buffer,
+    ttlMs: number,
+    maxPerSession?: number,
+  ): void;
+  getRetryMessage(sessionId: string, messageId: string, nowMs?: number): Buffer | undefined;
+  pruneRetryMessages(nowMs?: number): number;
+
+  getIdempotencyRecord(
+    ownerId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    nowMs?: number,
+  ): IdempotencyRecord | undefined;
+  insertIdempotencyInFlight(
+    ownerId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    requestFingerprint: string,
+    ttlMs: number,
+  ): void;
+  completeIdempotencyRecord(
+    ownerId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    receiptJson: string,
+  ): void;
+  markIdempotencyAmbiguous(
+    ownerId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    errorMessage: string,
+  ): void;
+  deleteIdempotencyRecord(ownerId: string, sessionId: string, idempotencyKey: string): void;
+  pruneIdempotencyRecords(nowMs?: number): number;
 }
