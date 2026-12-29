@@ -1,4 +1,5 @@
 import {
+  BoundedLruCache,
   InvalidStateTransitionError,
   RateLimitError,
   sendMessageSchema,
@@ -30,6 +31,10 @@ export class MessageService {
   private readonly logger: Logger;
   private readonly maxConcurrentPerSession: number;
   private readonly inFlightBySession = new Map<string, number>();
+  private readonly idempotencyCache = new BoundedLruCache<string, MessageReceipt>(
+    2_048,
+    5 * 60_000,
+  );
 
   constructor(options: MessageServiceOptions) {
     this.sessionManager = options.sessionManager;
@@ -56,6 +61,15 @@ export class MessageService {
       throw new InvalidStateTransitionError(sessionId, session.status, 'connected');
     }
 
+    const message: OutboundMessage = parsed.data;
+    if (message.idempotencyKey !== undefined) {
+      const cacheKey = `${sessionId}:${message.idempotencyKey}`;
+      const existing = this.idempotencyCache.get(cacheKey);
+      if (existing !== undefined) {
+        return existing;
+      }
+    }
+
     const active = this.inFlightBySession.get(sessionId) ?? 0;
     if (active >= this.maxConcurrentPerSession) {
       throw new RateLimitError(
@@ -65,8 +79,10 @@ export class MessageService {
 
     this.inFlightBySession.set(sessionId, active + 1);
     try {
-      const message: OutboundMessage = parsed.data;
       const receipt = await this.provider.sendMessage(sessionId, message);
+      if (message.idempotencyKey !== undefined) {
+        this.idempotencyCache.set(`${sessionId}:${message.idempotencyKey}`, receipt);
+      }
 
       this.logger.debug({ sessionId, messageId: receipt.messageId }, 'Message dispatched');
       this.eventBus.emit({

@@ -274,6 +274,13 @@ importers:
       '@hono/node-server':
         specifier: ^2.2.0
         version: 2.2.0(hono@5.0.6)
+      qrcode-terminal:
+        specifier: ^0.12.0
+        version: 0.12.0
+    devDependencies:
+      '@types/qrcode-terminal':
+        specifier: ^0.12.2
+        version: 0.12.2
 
   packages/api:
     dependencies:
@@ -1062,6 +1069,12 @@ packages:
     resolution:
       {
         integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==,
+      }
+
+  '@types/qrcode-terminal@0.12.2':
+    resolution:
+      {
+        integrity: sha512-v+RcIEJ+Uhd6ygSQ0u5YYY7ZM+la7GgPbs0V/7l/kFs2uO4S8BcIUEMoP7za4DNIqNnUD5npf0A/7kBhrCKG5Q==,
       }
 
   '@typescript-eslint/eslint-plugin@8.77.0':
@@ -1902,6 +1915,13 @@ packages:
       }
     engines: { node: '>=22' }
 
+  qrcode-terminal@0.12.0:
+    resolution:
+      {
+        integrity: sha512-EXtzRZmC+YGmGlDFbXKxQiMZNwCLEO6BANKXG4iCtSIM0yqc/pappSx3RIKr4r0uh5JsBckOXeKrB3Iz7mdQpQ==,
+      }
+    hasBin: true
+
   quick-format-unescaped@4.0.4:
     resolution:
       {
@@ -2543,6 +2563,8 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  '@types/qrcode-terminal@0.12.2': {}
+
   '@typescript-eslint/eslint-plugin@8.77.0(@typescript-eslint/parser@8.77.0(eslint@9.39.5(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3))(eslint@9.39.5(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)':
     dependencies:
       '@eslint-community/regexpp': 4.12.4
@@ -3072,6 +3094,8 @@ snapshots:
   qified@0.13.4:
     dependencies:
       hookified: 3.3.1
+
+  qrcode-terminal@0.12.0: {}
 
   quick-format-unescaped@4.0.4: {}
 

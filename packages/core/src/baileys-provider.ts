@@ -11,10 +11,12 @@ import makeWASocket, {
   type WASocket,
 } from 'baileys';
 import {
+  BoundedLruCache,
   ProviderError,
   safeFetchMediaBytes,
   type InboundMessage,
   type Logger,
+  type MessageAckStatus,
   type MessageReceipt,
   type OutboundMessage,
   type ProviderEvent,
@@ -43,6 +45,7 @@ export class BaileysProvider implements WhatsAppProvider {
   private readonly sockets = new Map<string, WASocket>();
   private readonly connectedSessions = new Set<string>();
   private readonly handlers = new Set<ProviderEventHandler>();
+  private readonly seenInboundIds = new BoundedLruCache<string, true>(4_096, 5 * 60_000);
 
   constructor(options: BaileysProviderOptions) {
     this.authStore = options.authStore;
@@ -155,6 +158,15 @@ export class BaileysProvider implements WhatsAppProvider {
         if (msg.key.fromMe === true || msg.message === undefined || msg.message === null) {
           continue;
         }
+        const messageId = msg.key.id ?? '';
+        if (messageId.length > 0) {
+          const dedupKey = `${sessionId}:${messageId}`;
+          if (this.seenInboundIds.get(dedupKey) === true) {
+            continue;
+          }
+          this.seenInboundIds.set(dedupKey, true);
+        }
+
         const remoteJid = msg.key.remoteJid ?? '';
         const text =
           msg.message.conversation ??
@@ -164,7 +176,7 @@ export class BaileysProvider implements WhatsAppProvider {
           undefined;
 
         const inbound: InboundMessage = {
-          messageId: msg.key.id ?? '',
+          messageId,
           sessionId,
           from: remoteJid,
           ...(msg.key.remoteJidAlt !== undefined && msg.key.remoteJidAlt !== null
@@ -190,6 +202,50 @@ export class BaileysProvider implements WhatsAppProvider {
         });
       }
     });
+
+    sock.ev.on('messages.update', (updates) => {
+      if (this.sockets.get(sessionId) !== sock) return;
+      for (const item of updates) {
+        const statusNum = item.update.status;
+        if (statusNum === undefined || statusNum === null) continue;
+        const messageId = item.key.id ?? '';
+        if (messageId.length === 0) continue;
+
+        this.emit({
+          type: 'message.ack',
+          sessionId,
+          ack: {
+            messageId,
+            sessionId,
+            remoteJid: item.key.remoteJid ?? '',
+            status: mapBaileysAckStatus(Number(statusNum)),
+            timestamp: Date.now(),
+          },
+          timestamp: Date.now(),
+        });
+      }
+    });
+
+    sock.ev.on('lid-mapping.update', (mapping) => {
+      if (this.sockets.get(sessionId) !== sock) return;
+      this.emit({
+        type: 'lid.mapping',
+        sessionId,
+        mappings: [{ lid: mapping.lid, pn: mapping.pn }],
+        timestamp: Date.now(),
+      });
+    });
+  }
+
+  public async requestPairingCode(sessionId: string, phoneNumber: string): Promise<string> {
+    const sock = this.sockets.get(sessionId);
+    if (sock === undefined) {
+      throw new ProviderError(`Session "${sessionId}" has no active socket`);
+    }
+    if (this.connectedSessions.has(sessionId)) {
+      throw new ProviderError(`Session "${sessionId}" is already connected`);
+    }
+    return sock.requestPairingCode(phoneNumber);
   }
 
   public disconnect(sessionId: string): Promise<void> {
@@ -261,6 +317,8 @@ export class BaileysProvider implements WhatsAppProvider {
       sock.ev.removeAllListeners('creds.update');
       sock.ev.removeAllListeners('connection.update');
       sock.ev.removeAllListeners('messages.upsert');
+      sock.ev.removeAllListeners('messages.update');
+      sock.ev.removeAllListeners('lid-mapping.update');
       void sock.end(undefined);
     } catch (err) {
       this.logger.debug({ err, sessionId }, 'Error during socket cleanup');
@@ -319,5 +377,24 @@ export class BaileysProvider implements WhatsAppProvider {
       state: { creds, keys },
       saveCreds,
     };
+  }
+}
+
+function mapBaileysAckStatus(code: number): MessageAckStatus {
+  switch (code) {
+    case 0:
+      return 'error';
+    case 1:
+      return 'pending';
+    case 2:
+      return 'server_ack';
+    case 3:
+      return 'delivery_ack';
+    case 4:
+      return 'read';
+    case 5:
+      return 'played';
+    default:
+      return 'pending';
   }
 }

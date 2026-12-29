@@ -9,6 +9,7 @@ export interface WhatsAppProvider {
   connect(sessionId: string): Promise<void>;
   disconnect(sessionId: string): Promise<void>;
   logout(sessionId: string): Promise<void>;
+  requestPairingCode?(sessionId: string, phoneNumber: string): Promise<string>;
   sendMessage(sessionId: string, message: OutboundMessage): Promise<MessageReceipt>;
   isConnected(sessionId: string): boolean;
   onEvent(handler: ProviderEventHandler): () => void;

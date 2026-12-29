@@ -1,10 +1,13 @@
 import {
+  BoundedLruCache,
   ConcurrencyError,
+  ProviderError,
   RateLimitError,
   SessionNotFoundError,
   SessionOwnershipError,
   type Logger,
   type ProviderEvent,
+  type QrCodeSnapshot,
   type SessionPublicInfo,
   type SessionRecord,
   type SessionStatus,
@@ -36,6 +39,7 @@ export class SessionManager implements SessionCountProvider {
   private readonly logger: Logger;
   private readonly maxSessions: number;
   private readonly unsubscribeProvider: () => void;
+  private readonly qrCache: BoundedLruCache<string, QrCodeSnapshot>;
 
   constructor(options: SessionManagerOptions) {
     this.storage = options.storage;
@@ -44,6 +48,10 @@ export class SessionManager implements SessionCountProvider {
     this.eventBus = options.eventBus;
     this.logger = options.logger.child({ component: 'SessionManager' });
     this.maxSessions = options.maxSessions;
+    this.qrCache = new BoundedLruCache<string, QrCodeSnapshot>(
+      Math.max(10, options.maxSessions),
+      60_000,
+    );
 
     this.unsubscribeProvider = this.provider.onEvent((event) => {
       this.handleProviderEvent(event);
@@ -153,6 +161,51 @@ export class SessionManager implements SessionCountProvider {
     }
   }
 
+  public getSessionQr(id: string, ownerId: string): QrCodeSnapshot | undefined {
+    this.requireOwnedSession(id, ownerId);
+    const snapshot = this.qrCache.get(id);
+    if (snapshot !== undefined && Date.now() >= snapshot.expiresAt) {
+      this.qrCache.delete(id);
+      return undefined;
+    }
+    return snapshot;
+  }
+
+  public async requestPairingCode(
+    id: string,
+    ownerId: string,
+    phoneNumber: string,
+  ): Promise<string> {
+    this.requireOwnedSession(id, ownerId);
+    if (this.provider.requestPairingCode === undefined) {
+      throw new ProviderError('Active provider does not support pairing codes');
+    }
+    return this.provider.requestPairingCode(id, phoneNumber);
+  }
+
+  public async logoutSession(id: string, ownerId: string): Promise<SessionPublicInfo> {
+    const record = this.requireOwnedSession(id, ownerId);
+    if (record.status === 'logged_out') {
+      this.qrCache.delete(id);
+      this.lifecycle.resetAttempts(id);
+      return toPublicInfo(record);
+    }
+    if (!this.lifecycle.tryAcquireLock(id)) {
+      throw new ConcurrencyError(`Session "${id}" has an operation in progress`);
+    }
+
+    try {
+      this.qrCache.delete(id);
+      this.lifecycle.resetAttempts(id);
+      await this.provider.logout(id);
+      this.transitionStatus(record, 'logged_out', { lastError: null });
+      const updated = this.requireOwnedSession(id, ownerId);
+      return toPublicInfo(updated);
+    } finally {
+      this.lifecycle.releaseLock(id);
+    }
+  }
+
   public async deleteSession(id: string, ownerId: string): Promise<void> {
     this.requireOwnedSession(id, ownerId);
     if (!this.lifecycle.tryAcquireLock(id)) {
@@ -160,6 +213,7 @@ export class SessionManager implements SessionCountProvider {
     }
 
     try {
+      this.qrCache.delete(id);
       this.lifecycle.resetAttempts(id);
       await this.provider.disconnect(id);
       this.storage.deleteSession(id);
@@ -196,6 +250,7 @@ export class SessionManager implements SessionCountProvider {
 
   public async shutdown(): Promise<void> {
     this.unsubscribeProvider();
+    this.qrCache.clear();
     this.lifecycle.dispose();
     await this.provider.dispose();
   }
@@ -210,6 +265,11 @@ export class SessionManager implements SessionCountProvider {
       if (session.status === 'disconnected' || session.status === 'logged_out') {
         return;
       }
+      this.qrCache.set(event.sessionId, {
+        sessionId: event.sessionId,
+        qr: event.qr,
+        expiresAt: event.expiresAt,
+      });
       if (
         session.status !== 'awaiting_qr' &&
         this.lifecycle.canTransition(session.status, 'awaiting_qr')
@@ -228,9 +288,11 @@ export class SessionManager implements SessionCountProvider {
         return;
       }
       if (event.status === 'connected') {
+        this.qrCache.delete(session.id);
         this.lifecycle.resetAttempts(session.id);
         this.transitionStatus(session, 'connected', { lastError: null });
       } else if (event.status === 'logged_out') {
+        this.qrCache.delete(session.id);
         this.lifecycle.resetAttempts(session.id);
         this.transitionStatus(session, 'logged_out', {
           ...(event.reason !== undefined ? { lastError: event.reason } : {}),

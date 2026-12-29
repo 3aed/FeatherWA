@@ -22,6 +22,7 @@ import { createApp } from '@featherwa/api';
  * Never claims real WhatsApp connectivity.
  */
 class SimulatedWhatsAppProvider implements WhatsAppProvider {
+  public sendCalls = 0;
   private readonly handlers = new Set<ProviderEventHandler>();
   private readonly connected = new Set<string>();
 
@@ -56,9 +57,14 @@ class SimulatedWhatsAppProvider implements WhatsAppProvider {
     return Promise.resolve();
   }
 
+  public requestPairingCode(sessionId: string, phoneNumber: string): Promise<string> {
+    return Promise.resolve(`PAIR-${sessionId.slice(0, 4).toUpperCase()}-${phoneNumber.slice(-4)}`);
+  }
+
   public sendMessage(sessionId: string, message: OutboundMessage): Promise<MessageReceipt> {
+    this.sendCalls += 1;
     return Promise.resolve({
-      messageId: `sim-${Date.now()}`,
+      messageId: `sim-${this.sendCalls}`,
       sessionId,
       to: message.to,
       timestamp: Date.now(),
@@ -71,7 +77,7 @@ class SimulatedWhatsAppProvider implements WhatsAppProvider {
     return Promise.resolve();
   }
 
-  private emit(event: ProviderEvent): void {
+  public emit(event: ProviderEvent): void {
     for (const h of this.handlers) {
       h(event);
     }
@@ -82,6 +88,8 @@ describe('API & SessionManager integration (simulated provider)', () => {
   let storage: SqliteStorageAdapter;
   let sessionManager: SessionManager;
   let resourceMonitor: ResourceMonitor;
+  let eventBus: EventBus;
+  let provider: SimulatedWhatsAppProvider;
 
   const apiKeys = new Map<string, string>([
     ['key-tenant-1', 'tenant-1'],
@@ -95,9 +103,9 @@ describe('API & SessionManager integration (simulated provider)', () => {
     storage = new SqliteStorageAdapter(':memory:');
     storage.init();
 
-    const eventBus = new EventBus(logger);
+    eventBus = new EventBus(logger);
     const lifecycle = new ConnectionLifecycleManager(logger);
-    const provider = new SimulatedWhatsAppProvider();
+    provider = new SimulatedWhatsAppProvider();
 
     sessionManager = new SessionManager({
       storage,
@@ -123,6 +131,7 @@ describe('API & SessionManager integration (simulated provider)', () => {
       sessionManager,
       messageService,
       resourceMonitor,
+      eventBus,
       logger,
       apiKeys,
     });
@@ -197,11 +206,12 @@ describe('API & SessionManager integration (simulated provider)', () => {
       sessionManager,
       messageService: new MessageService({
         sessionManager,
-        provider: new SimulatedWhatsAppProvider(),
-        eventBus: new EventBus(logger),
+        provider,
+        eventBus,
         logger,
       }),
       resourceMonitor,
+      eventBus,
       logger,
       apiKeys,
       maxBodyBytes: 256,
@@ -240,5 +250,89 @@ describe('API & SessionManager integration (simulated provider)', () => {
       headers: { 'x-api-key': 'key-tenant-1' },
     });
     expect(rateRes.status).toBe(429);
+  });
+
+  it('supports owner-scoped QR, pairing code, idempotent send, and logout', async () => {
+    await app.request('/v1/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'key-tenant-1' },
+      body: JSON.stringify({ id: 'wa-p1' }),
+    });
+
+    provider.emit({
+      type: 'session.qr',
+      sessionId: 'wa-p1',
+      qr: '2@simulated-qr-data',
+      expiresAt: Date.now() + 30_000,
+      timestamp: Date.now(),
+    });
+
+    // Cross-owner QR access must be rejected
+    const qrForbidden = await app.request('/v1/sessions/wa-p1/qr', {
+      headers: { 'x-api-key': 'key-tenant-2' },
+    });
+    expect(qrForbidden.status).toBe(403);
+
+    const qrOk = await app.request('/v1/sessions/wa-p1/qr', {
+      headers: { 'x-api-key': 'key-tenant-1' },
+    });
+    expect(qrOk.status).toBe(200);
+    expect(((await qrOk.json()) as { qr: string }).qr).toBe('2@simulated-qr-data');
+
+    const pairRes = await app.request('/v1/sessions/wa-p1/pair', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'key-tenant-1' },
+      body: JSON.stringify({ phoneNumber: '15551234567' }),
+    });
+    expect(pairRes.status).toBe(200);
+    expect(((await pairRes.json()) as { pairingCode: string }).pairingCode).toBe('PAIR-WA-P-4567');
+
+    // Connect clears QR
+    await app.request('/v1/sessions/wa-p1/connect', {
+      method: 'POST',
+      headers: { 'x-api-key': 'key-tenant-1' },
+    });
+    const qrAfterConnect = await app.request('/v1/sessions/wa-p1/qr', {
+      headers: { 'x-api-key': 'key-tenant-1' },
+    });
+    expect(qrAfterConnect.status).toBe(404);
+
+    // Idempotent send
+    const send1 = await app.request('/v1/sessions/wa-p1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'key-tenant-1' },
+      body: JSON.stringify({
+        type: 'text',
+        to: '1234567890@s.whatsapp.net',
+        text: 'Hello',
+        idempotencyKey: 'idem-1',
+      }),
+    });
+    const send2 = await app.request('/v1/sessions/wa-p1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'key-tenant-1' },
+      body: JSON.stringify({
+        type: 'text',
+        to: '1234567890@s.whatsapp.net',
+        text: 'Hello',
+        idempotencyKey: 'idem-1',
+      }),
+    });
+    expect(send1.status).toBe(202);
+    expect(send2.status).toBe(202);
+    const r1 = (await send1.json()) as { receipt: { messageId: string } };
+    const r2 = (await send2.json()) as { receipt: { messageId: string } };
+    expect(r1.receipt.messageId).toBe(r2.receipt.messageId);
+    expect(provider.sendCalls).toBe(1);
+
+    // Logout transitions to logged_out
+    const logoutRes = await app.request('/v1/sessions/wa-p1/logout', {
+      method: 'POST',
+      headers: { 'x-api-key': 'key-tenant-1' },
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(((await logoutRes.json()) as { session: { status: string } }).session.status).toBe(
+      'logged_out',
+    );
   });
 });

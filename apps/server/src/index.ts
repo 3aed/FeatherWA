@@ -61,6 +61,7 @@ function main(): void {
     sessionManager,
     messageService,
     resourceMonitor,
+    eventBus,
     logger,
     apiKeys,
   });

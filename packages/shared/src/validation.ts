@@ -24,11 +24,18 @@ export const createSessionSchema = z.object({
   label: z.string().min(1).max(120).optional(),
 });
 
+export const pairingCodeSchema = z.object({
+  phoneNumber: z
+    .string()
+    .regex(/^\d{7,15}$/, 'phoneNumber must contain 7-15 digits without + or spaces'),
+});
+
 export const sendMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('text'),
     to: z.string().min(5).max(128),
     text: z.string().min(1).max(4096),
+    idempotencyKey: z.string().min(1).max(128).optional(),
   }),
   z.object({
     type: z.literal('image'),
@@ -36,6 +43,7 @@ export const sendMessageSchema = z.discriminatedUnion('type', [
     mediaUrl: z.string().url(),
     mimeType: z.string().min(3).max(100),
     caption: z.string().max(1024).optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
   }),
   z.object({
     type: z.literal('document'),
@@ -44,6 +52,7 @@ export const sendMessageSchema = z.discriminatedUnion('type', [
     mimeType: z.string().min(3).max(100),
     fileName: z.string().min(1).max(255).optional(),
     caption: z.string().max(1024).optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
   }),
 ]);
 

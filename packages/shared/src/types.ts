@@ -61,6 +61,7 @@ export interface OutboundTextMessage {
   readonly type: 'text';
   readonly to: string;
   readonly text: string;
+  readonly idempotencyKey?: string | undefined;
 }
 
 export interface OutboundMediaMessage {
@@ -70,6 +71,7 @@ export interface OutboundMediaMessage {
   readonly mimeType: string;
   readonly fileName?: string | undefined;
   readonly caption?: string | undefined;
+  readonly idempotencyKey?: string | undefined;
 }
 
 export type OutboundMessage = OutboundTextMessage | OutboundMediaMessage;
@@ -92,6 +94,28 @@ export interface InboundMessage {
   readonly type: string;
   readonly text?: string;
   readonly timestamp: number;
+}
+
+export type MessageAckStatus =
+  'error' | 'pending' | 'server_ack' | 'delivery_ack' | 'read' | 'played';
+
+export interface MessageAck {
+  readonly messageId: string;
+  readonly sessionId: string;
+  readonly remoteJid: string;
+  readonly status: MessageAckStatus;
+  readonly timestamp: number;
+}
+
+export interface LidPnMapping {
+  readonly lid: string;
+  readonly pn: string;
+}
+
+export interface QrCodeSnapshot {
+  readonly sessionId: string;
+  readonly qr: string;
+  readonly expiresAt: number;
 }
 
 export type ProviderEvent =
@@ -120,6 +144,18 @@ export type ProviderEvent =
       readonly type: 'message.sent';
       readonly sessionId: string;
       readonly receipt: MessageReceipt;
+      readonly timestamp: number;
+    }
+  | {
+      readonly type: 'message.ack';
+      readonly sessionId: string;
+      readonly ack: MessageAck;
+      readonly timestamp: number;
+    }
+  | {
+      readonly type: 'lid.mapping';
+      readonly sessionId: string;
+      readonly mappings: readonly LidPnMapping[];
       readonly timestamp: number;
     }
   | {

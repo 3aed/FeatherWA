@@ -1,4 +1,5 @@
 import { Hono, type MiddlewareHandler } from 'hono';
+import { streamSSE } from 'hono/streaming';
 import {
   assertSafeWebhookUrl,
   AuthenticationError,
@@ -6,13 +7,14 @@ import {
   constantTimeEqual,
   createSessionSchema,
   FeatherWAError,
+  pairingCodeSchema,
   RateLimitError,
   upsertWebhookSchema,
   ValidationError,
   type Logger,
 } from '@featherwa/shared';
 import type { StorageAdapter } from '@featherwa/storage';
-import type { MessageService, ResourceMonitor, SessionManager } from '@featherwa/core';
+import type { EventBus, MessageService, ResourceMonitor, SessionManager } from '@featherwa/core';
 
 export interface AppVariables {
   ownerId: string;
@@ -23,6 +25,7 @@ export interface ApiDependencies {
   readonly sessionManager: SessionManager;
   readonly messageService: MessageService;
   readonly resourceMonitor: ResourceMonitor;
+  readonly eventBus: EventBus;
   readonly logger: Logger;
   readonly apiKeys: ReadonlyMap<string, string>;
   readonly maxBodyBytes?: number;
@@ -192,6 +195,63 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     const ownerId = c.get('ownerId');
     const session = await deps.sessionManager.disconnectSession(c.req.param('id'), ownerId);
     return c.json({ session });
+  });
+
+  v1.post('/sessions/:id/logout', async (c) => {
+    const ownerId = c.get('ownerId');
+    const session = await deps.sessionManager.logoutSession(c.req.param('id'), ownerId);
+    return c.json({ session });
+  });
+
+  v1.get('/sessions/:id/qr', (c) => {
+    const ownerId = c.get('ownerId');
+    const snapshot = deps.sessionManager.getSessionQr(c.req.param('id'), ownerId);
+    if (snapshot === undefined) {
+      return c.json(
+        { error: { code: 'QR_NOT_AVAILABLE', message: 'No active QR code for this session' } },
+        404,
+      );
+    }
+    return c.json({ qr: snapshot.qr, expiresAt: snapshot.expiresAt });
+  });
+
+  v1.post('/sessions/:id/pair', async (c) => {
+    const ownerId = c.get('ownerId');
+    const body = await parseJsonBody(c.req.raw, maxBodyBytes);
+    const parsed = pairingCodeSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ValidationError('Invalid pairing payload', { issues: parsed.error.issues });
+    }
+    const pairingCode = await deps.sessionManager.requestPairingCode(
+      c.req.param('id'),
+      ownerId,
+      parsed.data.phoneNumber,
+    );
+    return c.json({ pairingCode });
+  });
+
+  v1.get('/sessions/:id/events', (c) => {
+    const ownerId = c.get('ownerId');
+    const sessionId = c.req.param('id');
+    deps.sessionManager.requireOwnedSession(sessionId, ownerId);
+
+    return streamSSE(c, async (stream) => {
+      const unsubscribe = deps.eventBus.subscribe('*', (event) => {
+        if (event.sessionId !== sessionId) return;
+        void stream.writeSSE({
+          event: event.type,
+          data: JSON.stringify(event),
+        });
+      });
+
+      stream.onAbort(() => {
+        unsubscribe();
+      });
+
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => resolve());
+      });
+    });
   });
 
   v1.delete('/sessions/:id', async (c) => {

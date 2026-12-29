@@ -22,6 +22,7 @@
     "test:integration": "vitest run tests/integration",
     "test:benchmark": "vitest run tests/benchmark",
     "dev": "pnpm --filter @featherwa/server dev",
+    "console": "pnpm --filter @featherwa/server console",
     "start": "pnpm --filter @featherwa/server start"
   },
   "devDependencies": {
