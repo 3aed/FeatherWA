@@ -1,25 +1,16 @@
 # FeatherWA Roadmap
 
-## Phase 0 — Architecture & Foundation (Current)
+## Completed Phases
 
-- Clean pnpm monorepo (`shared`, `storage`, `core`, `api`, `server`)
-- Baileys v7+ provider interface & adapter
-- SQLite WAL storage + AES-256-GCM `EncryptedAuthStore`
-- 8-state session lifecycle + exponential reconnect backoff
-- Hono REST API, API key auth, ownership isolation, health/readiness endpoints
-- Unit, simulated integration, and simulated benchmark test suites
-- CI, Docker, and core documentation
+- **Phase 0 – 0.2**: Monorepo architecture, Baileys `7.3.1` provider, SQLite WAL + AES-256-GCM auth store, SSRF/DNS-rebinding protection, CI & Docker.
+- **Phase 1**: Real WhatsApp pairing (QR + pairing code), encrypted persistence, restart recovery, recipient normalization, local test console, live ACK verification.
+- **Phase 2 – 2.1**: Multi-session startup concurrency, bounded Baileys retry caches, SQLite tuning, authenticated `/metrics`, isolated multi-session benchmarks, soak runner.
+- **Phase 3**: Complete `/v1` API (`text`, `image`, `document`, `audio`, `video`), OpenAPI 3.1, durable SQLite webhooks, examples & Postman collection.
+- **Phase 4**: Atomic webhook claims, periodic recovery, encrypted webhook secrets/payloads at rest, retention pruning, SSE caps, self-hosted `/docs`, security audit.
+- **Phase 5**: TypeScript SDK (`@featherwa/sdk`), Python SDK (`featherwa`), MCP STDIO Server (`@featherwa/mcp`), optional Web Dashboard (`apps/dashboard`), unified quickstart.
 
-## Phase 1 — Live Session Verification & Hardening
+## Mandatory Release Qualification (Pending)
 
-- Interactive QR / pairing-code flow verification against real WhatsApp test accounts
-- Controlled media upload/download streaming with strict size limits
-- Inbound message normalization & delivery/read receipt events
-- Real-session vs minimal Baileys baseline benchmark suite
-
-## Phase 2 — Operational Maturity
-
-- SSE / WebSocket event stream endpoint for real-time QR and message events
-- Per-session outbound rate limiting & token bucket
-- Prometheus-compatible `/metrics` endpoint
-- Optional CLI tool for local session management
+- Full 24-hour continuous soak test (`tests/benchmark/soak-runner.ts`).
+- Multi-account live WhatsApp concurrent session scaling verification.
+- Public npm / PyPI / Docker Hub release (deferred until qualification passes).

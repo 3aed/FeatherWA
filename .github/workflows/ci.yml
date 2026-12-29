@@ -39,6 +39,9 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Python SDK tests
+        run: PYTHONPATH=sdks/python python3 -m unittest discover -s sdks/python/tests -v
+
       - name: Build
         run: pnpm build
 

@@ -2,6 +2,16 @@
 
 All notable changes to FeatherWA are documented in this file.
 
+## [0.5.0] - 2026-12-29 (Phase 5 — Dashboard, SDKs & MCP Server)
+
+### Added
+
+- TypeScript SDK (`@featherwa/sdk`) with typed client, retries, SSE event subscription, and webhook signature verification.
+- Python 3.11+ SDK (`sdks/python`, `featherwa`) with synchronous `FeatherWaClient`, asynchronous `AsyncFeatherWaClient`, SSE streaming, and `pyproject.toml`.
+- MCP STDIO Server (`@featherwa/mcp`) with `list_sessions`, `get_session_status`, `get_webhook_stats`, and confirmation/consent-gated `send_message`.
+- Optional lightweight Web Dashboard (`apps/dashboard`) with dark/light theme, session management, QR/pairing UI, message console, webhook viewer, and resource monitor.
+- Unified [GETTING_STARTED.md](docs/GETTING_STARTED.md), [sdk-typescript.ts](examples/sdk-typescript.ts), and [mcp-config.json](examples/mcp-config.json).
+
 ## [0.4.0] - 2026-12-29 (Phase 4 — Security & Production Hardening)
 
 ### Added

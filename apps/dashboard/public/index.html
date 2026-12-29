@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FeatherWA Developer Dashboard</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">FeatherWA</span>
+        <span class="badge">Browserless Engine</span>
+      </div>
+      <div class="controls">
+        <input id="apiKeyInput" type="password" placeholder="Enter API Key (session-only)" />
+        <button id="saveKeyBtn" class="btn primary">Connect</button>
+        <button id="themeToggle" class="btn">Toggle Theme</button>
+      </div>
+    </header>
+
+    <main class="grid">
+      <section class="card">
+        <h2>System Resources</h2>
+        <div id="metricsGrid" class="metrics">
+          <div><span>RSS</span><strong id="mRss">—</strong></div>
+          <div><span>Heap Used</span><strong id="mHeap">—</strong></div>
+          <div><span>Event Loop Lag</span><strong id="mLag">—</strong></div>
+          <div><span>Connected / Active</span><strong id="mSessions">—</strong></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Sessions</h2>
+        <div class="row">
+          <input id="newSessionId" type="text" placeholder="Session ID (e.g. dev-wa-1)" />
+          <button id="createSessionBtn" class="btn primary">Create</button>
+        </div>
+        <ul id="sessionList" class="list"></ul>
+      </section>
+
+      <section class="card">
+        <h2>Pairing (QR / Code)</h2>
+        <div class="row">
+          <input id="activeSessionId" type="text" placeholder="Selected Session ID" />
+          <button id="fetchQrBtn" class="btn">Get QR</button>
+        </div>
+        <div class="row">
+          <input id="pairPhone" type="text" placeholder="Phone digits (e.g. 15551234567)" />
+          <button id="pairCodeBtn" class="btn">Pairing Code</button>
+        </div>
+        <pre id="qrOutput" class="output">No active QR or pairing code.</pre>
+      </section>
+
+      <section class="card">
+        <h2>Message Console</h2>
+        <div class="row">
+          <input id="msgTo" type="text" placeholder="Recipient JID or phone" />
+          <select id="msgType">
+            <option value="text">text</option>
+            <option value="image">image</option>
+            <option value="document">document</option>
+            <option value="audio">audio</option>
+            <option value="video">video</option>
+          </select>
+        </div>
+        <textarea id="msgBody" rows="3" placeholder="Message text or media URL"></textarea>
+        <button id="sendMsgBtn" class="btn primary">Send Message</button>
+        <pre id="msgOutput" class="output"></pre>
+      </section>
+
+      <section class="card">
+        <h2>Webhooks &amp; Dead Letters</h2>
+        <div class="row">
+          <input id="whUrl" type="url" placeholder="https://your-endpoint.example/webhook" />
+          <input id="whSecret" type="password" placeholder="Webhook secret (16+ chars)" />
+        </div>
+        <div class="row">
+          <button id="saveWhBtn" class="btn primary">Save Webhook</button>
+          <button id="whStatsBtn" class="btn">Stats &amp; DLQ</button>
+        </div>
+        <pre id="whOutput" class="output"></pre>
+      </section>
+
+      <section class="card">
+        <h2>OpenAPI 3.1 Endpoints</h2>
+        <button id="loadOpenApiBtn" class="btn">Load /v1/openapi.json</button>
+        <pre id="openApiOutput" class="output"></pre>
+      </section>
+    </main>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

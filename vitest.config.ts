@@ -8,6 +8,8 @@ export default defineConfig({
       '@featherwa/storage': resolve(__dirname, 'packages/storage/src/index.ts'),
       '@featherwa/core': resolve(__dirname, 'packages/core/src/index.ts'),
       '@featherwa/api': resolve(__dirname, 'packages/api/src/index.ts'),
+      '@featherwa/sdk': resolve(__dirname, 'packages/sdk/src/index.ts'),
+      '@featherwa/mcp': resolve(__dirname, 'packages/mcp/src/index.ts'),
     },
   },
   test: {

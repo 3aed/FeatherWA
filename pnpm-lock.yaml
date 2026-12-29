@@ -266,6 +266,12 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.19.5)(vite@7.3.8(@types/node@24.19.5)(tsx@4.23.16))
 
+  apps/dashboard:
+    dependencies:
+      '@featherwa/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+
   apps/server:
     dependencies:
       '@featherwa/api':
@@ -320,6 +326,24 @@ importers:
       baileys:
         specifier: 7.3.1
         version: 7.3.1
+
+  packages/mcp:
+    dependencies:
+      '@featherwa/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+      '@featherwa/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+
+  packages/sdk:
+    dependencies:
+      '@featherwa/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/shared:
     dependencies:

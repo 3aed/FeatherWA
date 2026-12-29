@@ -7,8 +7,10 @@
       "@featherwa/shared": ["packages/shared/src/index.ts"],
       "@featherwa/storage": ["packages/storage/src/index.ts"],
       "@featherwa/core": ["packages/core/src/index.ts"],
-      "@featherwa/api": ["packages/api/src/index.ts"]
+      "@featherwa/api": ["packages/api/src/index.ts"],
+      "@featherwa/sdk": ["packages/sdk/src/index.ts"],
+      "@featherwa/mcp": ["packages/mcp/src/index.ts"]
     }
   },
-  "include": ["tests/**/*.ts", "examples/**/*.ts", "vitest.config.ts"]
+  "include": ["tests/**/*.ts", "examples/**/*.ts", "apps/dashboard/src/**/*.ts", "vitest.config.ts"]
 }

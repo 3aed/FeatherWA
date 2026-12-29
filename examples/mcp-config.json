@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "featherwa": {
+      "command": "node",
+      "args": ["packages/mcp/dist/cli.js"],
+      "env": {
+        "FEATHERWA_URL": "http://127.0.0.1:3000",
+        "FEATHERWA_API_KEY": "replace-with-strong-api-key"
+      }
+    }
+  }
+}

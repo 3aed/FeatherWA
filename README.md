@@ -41,6 +41,7 @@ pnpm test
 
 ## Documentation
 
+- [Getting Started](docs/GETTING_STARTED.md)
 - [REST API & Webhooks](docs/API.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Session Lifecycle](docs/SESSION_LIFECYCLE.md)
