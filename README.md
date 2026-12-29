@@ -1,4 +1,4 @@
-# FeatherWA
+![FeatherWA — Lightweight. Browserless. Developer-first.](docs/assets/featherwa-banner.svg)
 
 > Lightweight, browserless, multi-session WhatsApp automation engine built on Baileys.
 
