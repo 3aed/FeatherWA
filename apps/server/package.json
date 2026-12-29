@@ -1,0 +1,20 @@
+{
+  "name": "@featherwa/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@featherwa/api": "workspace:*",
+    "@featherwa/core": "workspace:*",
+    "@featherwa/shared": "workspace:*",
+    "@featherwa/storage": "workspace:*",
+    "@hono/node-server": "^2.2.0"
+  }
+}

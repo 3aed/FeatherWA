@@ -1,0 +1,266 @@
+import { Hono, type MiddlewareHandler } from 'hono';
+import {
+  assertSafeWebhookUrl,
+  AuthenticationError,
+  BoundedLruCache,
+  constantTimeEqual,
+  createSessionSchema,
+  FeatherWAError,
+  RateLimitError,
+  upsertWebhookSchema,
+  ValidationError,
+  type Logger,
+} from '@featherwa/shared';
+import type { StorageAdapter } from '@featherwa/storage';
+import type { MessageService, ResourceMonitor, SessionManager } from '@featherwa/core';
+
+export interface AppVariables {
+  ownerId: string;
+}
+
+export interface ApiDependencies {
+  readonly storage: StorageAdapter;
+  readonly sessionManager: SessionManager;
+  readonly messageService: MessageService;
+  readonly resourceMonitor: ResourceMonitor;
+  readonly logger: Logger;
+  readonly apiKeys: ReadonlyMap<string, string>;
+  readonly maxBodyBytes?: number;
+  readonly rateLimitMaxRequests?: number;
+  readonly rateLimitWindowMs?: number;
+}
+
+function createAuthMiddleware(
+  apiKeys: ReadonlyMap<string, string>,
+): MiddlewareHandler<{ Variables: AppVariables }> {
+  return async (c, next) => {
+    const authHeader = c.req.header('authorization');
+    const apiKeyHeader = c.req.header('x-api-key');
+
+    let token: string | undefined;
+    if (authHeader !== undefined && authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice('Bearer '.length).trim();
+    } else if (apiKeyHeader !== undefined) {
+      token = apiKeyHeader.trim();
+    }
+
+    if (token === undefined || token.length === 0) {
+      throw new AuthenticationError('Missing API key');
+    }
+
+    let matchedOwner: string | undefined;
+    for (const [validKey, ownerId] of apiKeys.entries()) {
+      if (constantTimeEqual(token, validKey)) {
+        matchedOwner = ownerId;
+      }
+    }
+
+    if (matchedOwner === undefined) {
+      throw new AuthenticationError('Invalid API key');
+    }
+
+    c.set('ownerId', matchedOwner);
+    await next();
+  };
+}
+
+function createRateLimitMiddleware(
+  maxRequests: number,
+  windowMs: number,
+): MiddlewareHandler<{ Variables: AppVariables }> {
+  const buckets = new BoundedLruCache<string, { count: number; resetAt: number }>(10_000, windowMs);
+
+  return async (c, next) => {
+    const key = c.get('ownerId');
+    const now = Date.now();
+    const current = buckets.get(key);
+
+    if (current === undefined || now >= current.resetAt) {
+      buckets.set(key, { count: 1, resetAt: now + windowMs }, windowMs);
+      await next();
+      return;
+    }
+
+    if (current.count >= maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+      c.header('Retry-After', String(retryAfterSec));
+      throw new RateLimitError('API rate limit exceeded');
+    }
+
+    current.count += 1;
+    await next();
+  };
+}
+
+export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables }> {
+  const app = new Hono<{ Variables: AppVariables }>();
+  const logger = deps.logger.child({ component: 'API' });
+  const maxBodyBytes = deps.maxBodyBytes ?? 65_536;
+  const rateLimitMaxRequests = deps.rateLimitMaxRequests ?? 120;
+  const rateLimitWindowMs = deps.rateLimitWindowMs ?? 60_000;
+
+  app.onError((err, c) => {
+    if (err instanceof FeatherWAError) {
+      return c.json(
+        {
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(err.details !== undefined ? { details: err.details } : {}),
+          },
+        },
+        err.statusCode as 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500 | 502,
+      );
+    }
+
+    logger.error({ err }, 'Unhandled API error');
+    return c.json(
+      {
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'An unexpected internal error occurred',
+        },
+      },
+      500,
+    );
+  });
+
+  app.get('/health', (c) => {
+    return c.json({
+      status: 'ok',
+      uptimeSeconds: Math.floor(process.uptime()),
+      resources: deps.resourceMonitor.snapshot(),
+    });
+  });
+
+  app.get('/ready', (c) => {
+    const dbOk = deps.storage.ping();
+    if (!dbOk) {
+      return c.json({ status: 'not_ready', storage: 'down' }, 503);
+    }
+    return c.json({ status: 'ready', storage: 'ok' });
+  });
+
+  const v1 = new Hono<{ Variables: AppVariables }>();
+  v1.use('*', async (c, next) => {
+    const contentLength = c.req.header('content-length');
+    if (contentLength !== undefined) {
+      const bytes = Number(contentLength);
+      if (Number.isFinite(bytes) && bytes > maxBodyBytes) {
+        return c.json(
+          { error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds size limit' } },
+          413,
+        );
+      }
+    }
+    await next();
+    return;
+  });
+  v1.use('*', createAuthMiddleware(deps.apiKeys));
+  v1.use('*', createRateLimitMiddleware(rateLimitMaxRequests, rateLimitWindowMs));
+
+  v1.post('/sessions', async (c) => {
+    const ownerId = c.get('ownerId');
+    const body = await parseJsonBody(c.req.raw, maxBodyBytes);
+    const parsed = createSessionSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ValidationError('Invalid session payload', { issues: parsed.error.issues });
+    }
+    const session = deps.sessionManager.createSession(parsed.data.id, ownerId, parsed.data.label);
+    return c.json({ session }, 201);
+  });
+
+  v1.get('/sessions', (c) => {
+    const ownerId = c.get('ownerId');
+    const sessions = deps.sessionManager.listSessions(ownerId);
+    return c.json({ sessions });
+  });
+
+  v1.get('/sessions/:id', (c) => {
+    const ownerId = c.get('ownerId');
+    const session = deps.sessionManager.getSession(c.req.param('id'), ownerId);
+    return c.json({ session });
+  });
+
+  v1.post('/sessions/:id/connect', async (c) => {
+    const ownerId = c.get('ownerId');
+    const session = await deps.sessionManager.connectSession(c.req.param('id'), ownerId);
+    return c.json({ session });
+  });
+
+  v1.post('/sessions/:id/disconnect', async (c) => {
+    const ownerId = c.get('ownerId');
+    const session = await deps.sessionManager.disconnectSession(c.req.param('id'), ownerId);
+    return c.json({ session });
+  });
+
+  v1.delete('/sessions/:id', async (c) => {
+    const ownerId = c.get('ownerId');
+    await deps.sessionManager.deleteSession(c.req.param('id'), ownerId);
+    return c.json({ deleted: true });
+  });
+
+  v1.post('/sessions/:id/messages', async (c) => {
+    const ownerId = c.get('ownerId');
+    const body = await parseJsonBody(c.req.raw, maxBodyBytes);
+    const receipt = await deps.messageService.sendMessage(c.req.param('id'), ownerId, body);
+    return c.json({ receipt }, 202);
+  });
+
+  v1.put('/sessions/:id/webhook', async (c) => {
+    const ownerId = c.get('ownerId');
+    const sessionId = c.req.param('id');
+    deps.sessionManager.requireOwnedSession(sessionId, ownerId);
+    const body = await parseJsonBody(c.req.raw, maxBodyBytes);
+    const parsed = upsertWebhookSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ValidationError('Invalid webhook payload', { issues: parsed.error.issues });
+    }
+    await assertSafeWebhookUrl(parsed.data.url);
+    const webhook = deps.storage.upsertWebhook({
+      sessionId,
+      url: parsed.data.url,
+      secret: parsed.data.secret,
+      events: parsed.data.events,
+      enabled: parsed.data.enabled,
+    });
+    return c.json({
+      webhook: {
+        sessionId: webhook.sessionId,
+        url: webhook.url,
+        events: webhook.events,
+        enabled: webhook.enabled,
+        createdAt: webhook.createdAt,
+        updatedAt: webhook.updatedAt,
+      },
+    });
+  });
+
+  v1.delete('/sessions/:id/webhook', (c) => {
+    const ownerId = c.get('ownerId');
+    const sessionId = c.req.param('id');
+    deps.sessionManager.requireOwnedSession(sessionId, ownerId);
+    const deleted = deps.storage.deleteWebhook(sessionId);
+    return c.json({ deleted });
+  });
+
+  app.route('/v1', v1);
+  return app;
+}
+
+async function parseJsonBody(req: Request, maxBodyBytes: number): Promise<unknown> {
+  let text: string;
+  try {
+    text = await req.text();
+  } catch {
+    throw new ValidationError('Failed to read request body');
+  }
+  if (Buffer.byteLength(text, 'utf8') > maxBodyBytes) {
+    throw new FeatherWAError('Request body exceeds size limit', 'PAYLOAD_TOO_LARGE', 413);
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new ValidationError('Request body must be valid JSON');
+  }
+}

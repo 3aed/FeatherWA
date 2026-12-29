@@ -1,0 +1,102 @@
+import { serve } from '@hono/node-server';
+import { createLogger, envSchema, parseApiKeysMap, parseEncryptionKey } from '@featherwa/shared';
+import { EncryptedAuthStore, SqliteStorageAdapter } from '@featherwa/storage';
+import {
+  BaileysProvider,
+  ConnectionLifecycleManager,
+  EventBus,
+  MessageService,
+  ResourceMonitor,
+  SessionManager,
+  WebhookDispatcher,
+} from '@featherwa/core';
+import { createApp } from '@featherwa/api';
+
+function main(): void {
+  const env = envSchema.parse(process.env);
+  const encryptionKey = parseEncryptionKey(env.FEATHERWA_ENCRYPTION_KEY);
+  const apiKeys = parseApiKeysMap(env.FEATHERWA_API_KEYS);
+
+  const logger = createLogger({ level: env.LOG_LEVEL, name: 'featherwa-server' });
+
+  const storage = new SqliteStorageAdapter(env.FEATHERWA_DB_PATH);
+  storage.init();
+
+  const authStore = new EncryptedAuthStore(storage, encryptionKey);
+  const eventBus = new EventBus(logger);
+  const lifecycle = new ConnectionLifecycleManager(logger);
+  const provider = new BaileysProvider({ authStore, logger });
+
+  const sessionManager = new SessionManager({
+    storage,
+    provider,
+    lifecycle,
+    eventBus,
+    logger,
+    maxSessions: env.FEATHERWA_MAX_SESSIONS,
+  });
+
+  const messageService = new MessageService({
+    sessionManager,
+    provider,
+    eventBus,
+    logger,
+  });
+
+  const webhookDispatcher = new WebhookDispatcher({
+    storage,
+    eventBus,
+    logger,
+    timeoutMs: env.FEATHERWA_WEBHOOK_TIMEOUT_MS,
+    maxRetries: env.FEATHERWA_WEBHOOK_MAX_RETRIES,
+  });
+
+  const resourceMonitor = new ResourceMonitor(sessionManager);
+  resourceMonitor.start();
+
+  const app = createApp({
+    storage,
+    sessionManager,
+    messageService,
+    resourceMonitor,
+    logger,
+    apiKeys,
+  });
+
+  const server = serve(
+    {
+      fetch: app.fetch,
+      hostname: env.HOST,
+      port: env.PORT,
+    },
+    (info) => {
+      logger.info({ host: info.address, port: info.port }, 'FeatherWA server listening');
+    },
+  );
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info({ signal }, 'Shutting down FeatherWA server');
+
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    webhookDispatcher.stop();
+    await sessionManager.shutdown();
+    resourceMonitor.stop();
+    storage.close();
+    logger.info('Shutdown complete');
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
+}
+
+main();

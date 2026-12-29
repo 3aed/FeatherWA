@@ -1,0 +1,33 @@
+# Security Architecture
+
+## 1. Authentication & Authorization
+
+- **API Key Authentication**: All `/v1/*` endpoints require a valid API key via `Authorization: Bearer <key>` or `X-API-Key: <key>`. Keys are compared using `crypto.timingSafeEqual` (`constantTimeEqual`).
+- **Session Ownership Isolation**: Every API key maps to an `ownerId`. All session reads, connections, disconnections, deletions, message sends, and webhook updates verify `session.ownerId === caller.ownerId` (returning `403 Forbidden` on mismatch).
+
+## 2. Cryptographic Protection of Credentials
+
+- **AES-256-GCM at Rest**: All Baileys `creds` and Signal `keys` are encrypted with AES-256-GCM before being written to SQLite.
+- **Session-Bound AAD**: Additional Authenticated Data (`creds:<sessionId>` or `key:<sessionId>:<keyType>:<keyId>`) prevents ciphertext from being moved across sessions or key slots.
+- **Key Management**: The 32-byte master key is supplied solely via `FEATHERWA_ENCRYPTION_KEY` (never hardcoded or stored in SQLite).
+
+## 3. Webhook Integrity & SSRF Protection
+
+- Outbound webhook requests are signed with HMAC-SHA256 over `<timestamp>.<body>`:
+  - `X-FeatherWA-Signature-256: sha256=<hex>`
+  - `X-FeatherWA-Timestamp: <unix_ms>`
+- **SSRF & DNS Rebinding Guard**: `assertSafeWebhookUrl` validates `http`/`https` schemes, rejects embedded credentials and internal hostnames (`localhost`, `*.local`, `*.internal`), resolves DNS records, and blocks private/loopback/link-local/CGNAT/reserved IPv4 & IPv6 ranges both at webhook registration and immediately prior to delivery. `fetch` is invoked with `redirect: 'error'`.
+
+## 4. Input Validation, Request Limits, Rate Limiting & Log Redaction
+
+- All environment variables and HTTP payloads are validated with Zod (`4.6.7`).
+- `/v1/*` routes enforce a 64 KB default request body size limit (`413 Payload Too Large`) and bounded per-owner rate limiting (`429 Too Many Requests`).
+- Pino is configured with automatic redaction for `apiKey`, `x-api-key`, `token`, `qr`, `encryptionKey`, `secret`, `webhookSecret`, `authorization`, `headers.cookie`, `creds`, `keys`, `noiseKey`, and `signedIdentityKey`.
+
+## 5. Dependency Security Audit
+
+- `pnpm audit` verified **0 known vulnerabilities** across all workspace dependencies (`baileys@7.3.1` pinned, `hono@^5.0.6`, `@hono/node-server@^2.2.0`, `zod@^4.6.6`, `vitest@^5.1.2`).
+
+## 6. Platform Compliance
+
+- FeatherWA is built for legitimate, consent-based automation. Do not use it for unsolicited bulk messaging or spam.

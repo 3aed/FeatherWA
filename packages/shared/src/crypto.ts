@@ -1,0 +1,99 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
+import { ValidationError } from './errors.js';
+
+const ENCRYPTION_VERSION = 1;
+const IV_LENGTH = 12;
+const AUTH_TAG_LENGTH = 16;
+const KEY_LENGTH = 32;
+
+/**
+ * Parses a 32-byte encryption key from a 64-char hex string or base64 string.
+ */
+export function parseEncryptionKey(raw: string): Buffer {
+  const trimmed = raw.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return Buffer.from(trimmed, 'hex');
+  }
+  const b64 = Buffer.from(trimmed, 'base64');
+  if (b64.length === KEY_LENGTH) {
+    return b64;
+  }
+  throw new ValidationError(
+    'FEATHERWA_ENCRYPTION_KEY must be a 32-byte key encoded as 64 hex chars or base64',
+  );
+}
+
+/**
+ * Encrypts plaintext using AES-256-GCM.
+ * Output format: [version:1B][iv:12B][authTag:16B][ciphertext:NB]
+ */
+export function encryptAes256Gcm(plaintext: Buffer | string, key: Buffer, aad?: string): Buffer {
+  if (key.length !== KEY_LENGTH) {
+    throw new ValidationError(`Invalid AES-256-GCM key length: expected ${KEY_LENGTH} bytes`);
+  }
+  const iv = randomBytes(IV_LENGTH);
+  const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: AUTH_TAG_LENGTH });
+  if (aad !== undefined) {
+    cipher.setAAD(Buffer.from(aad, 'utf8'));
+  }
+  const input = typeof plaintext === 'string' ? Buffer.from(plaintext, 'utf8') : plaintext;
+  const encrypted = Buffer.concat([cipher.update(input), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  return Buffer.concat([Buffer.from([ENCRYPTION_VERSION]), iv, authTag, encrypted]);
+}
+
+/**
+ * Decrypts a payload produced by encryptAes256Gcm.
+ */
+export function decryptAes256Gcm(payload: Buffer, key: Buffer, aad?: string): Buffer {
+  if (key.length !== KEY_LENGTH) {
+    throw new ValidationError(`Invalid AES-256-GCM key length: expected ${KEY_LENGTH} bytes`);
+  }
+  const headerLength = 1 + IV_LENGTH + AUTH_TAG_LENGTH;
+  if (payload.length < headerLength) {
+    throw new ValidationError('Encrypted payload is truncated');
+  }
+  const version = payload[0];
+  if (version !== ENCRYPTION_VERSION) {
+    throw new ValidationError(`Unsupported encryption payload version: ${String(version)}`);
+  }
+
+  const iv = payload.subarray(1, 1 + IV_LENGTH);
+  const authTag = payload.subarray(1 + IV_LENGTH, headerLength);
+  const ciphertext = payload.subarray(headerLength);
+
+  const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: AUTH_TAG_LENGTH });
+  if (aad !== undefined) {
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
+  }
+  decipher.setAuthTag(authTag);
+
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+export function computeHmacSha256(payload: string | Buffer, secret: string): string {
+  return createHmac('sha256', secret).update(payload).digest('hex');
+}
+
+export function verifyHmacSha256(
+  payload: string | Buffer,
+  secret: string,
+  signatureHex: string,
+): boolean {
+  const expected = computeHmacSha256(payload, secret);
+  return constantTimeEqual(expected, signatureHex);
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  const hashA = createHash('sha256').update(a, 'utf8').digest();
+  const hashB = createHash('sha256').update(b, 'utf8').digest();
+  return timingSafeEqual(hashA, hashB);
+}

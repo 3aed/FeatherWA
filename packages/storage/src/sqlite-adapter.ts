@@ -1,0 +1,373 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import {
+  SessionAlreadyExistsError,
+  SessionNotFoundError,
+  type SessionRecord,
+  type SessionStatus,
+  type WebhookConfig,
+} from '@featherwa/shared';
+import type {
+  AuthKeyWriteEntry,
+  CreateSessionInput,
+  StorageAdapter,
+  UpdateSessionStatusExtra,
+  UpsertWebhookInput,
+} from './adapter.js';
+import { runMigrations } from './migrations.js';
+
+interface SessionRow {
+  id: string;
+  owner_id: string;
+  label: string | null;
+  status: string;
+  jid: string | null;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface WebhookRow {
+  session_id: string;
+  url: string;
+  secret: string;
+  events_json: string;
+  enabled: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface PreparedStatements {
+  insertSession: StatementSync;
+  getSession: StatementSync;
+  listAllSessions: StatementSync;
+  listOwnerSessions: StatementSync;
+  updateSessionStatus: StatementSync;
+  deleteSession: StatementSync;
+  getAuthCreds: StatementSync;
+  upsertAuthCreds: StatementSync;
+  getAuthKey: StatementSync;
+  upsertAuthKey: StatementSync;
+  deleteAuthKey: StatementSync;
+  listAuthKeyIds: StatementSync;
+  deleteCredsBySession: StatementSync;
+  deleteKeysBySession: StatementSync;
+  upsertWebhook: StatementSync;
+  getWebhook: StatementSync;
+  deleteWebhook: StatementSync;
+  ping: StatementSync;
+}
+
+export class SqliteStorageAdapter implements StorageAdapter {
+  private readonly dbPath: string;
+  private db: DatabaseSync | null = null;
+  private stmts: PreparedStatements | null = null;
+
+  constructor(dbPath: string) {
+    this.dbPath = dbPath;
+  }
+
+  public init(): void {
+    if (this.db !== null) {
+      return;
+    }
+    if (this.dbPath !== ':memory:') {
+      mkdirSync(dirname(this.dbPath), { recursive: true });
+    }
+
+    const db = new DatabaseSync(this.dbPath);
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA synchronous = NORMAL;');
+    db.exec('PRAGMA foreign_keys = ON;');
+    db.exec('PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA temp_store = MEMORY;');
+
+    runMigrations(db);
+
+    this.db = db;
+    this.stmts = {
+      insertSession: db.prepare(`
+        INSERT INTO sessions (id, owner_id, label, status, jid, last_error, created_at, updated_at)
+        VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)
+      `),
+      getSession: db.prepare('SELECT * FROM sessions WHERE id = ?'),
+      listAllSessions: db.prepare('SELECT * FROM sessions ORDER BY created_at DESC'),
+      listOwnerSessions: db.prepare(
+        'SELECT * FROM sessions WHERE owner_id = ? ORDER BY created_at DESC',
+      ),
+      updateSessionStatus: db.prepare(`
+        UPDATE sessions
+        SET status = ?,
+            jid = COALESCE(?, jid),
+            last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END,
+            updated_at = ?
+        WHERE id = ?
+      `),
+      deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
+      getAuthCreds: db.prepare('SELECT encrypted_blob FROM auth_creds WHERE session_id = ?'),
+      upsertAuthCreds: db.prepare(`
+        INSERT INTO auth_creds (session_id, encrypted_blob, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          encrypted_blob = excluded.encrypted_blob,
+          updated_at = excluded.updated_at
+      `),
+      getAuthKey: db.prepare(
+        'SELECT encrypted_blob FROM auth_keys WHERE session_id = ? AND key_type = ? AND key_id = ?',
+      ),
+      upsertAuthKey: db.prepare(`
+        INSERT INTO auth_keys (session_id, key_type, key_id, encrypted_blob, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, key_type, key_id) DO UPDATE SET
+          encrypted_blob = excluded.encrypted_blob,
+          updated_at = excluded.updated_at
+      `),
+      deleteAuthKey: db.prepare(
+        'DELETE FROM auth_keys WHERE session_id = ? AND key_type = ? AND key_id = ?',
+      ),
+      listAuthKeyIds: db.prepare(
+        'SELECT key_id FROM auth_keys WHERE session_id = ? AND key_type = ? ORDER BY key_id ASC',
+      ),
+      deleteCredsBySession: db.prepare('DELETE FROM auth_creds WHERE session_id = ?'),
+      deleteKeysBySession: db.prepare('DELETE FROM auth_keys WHERE session_id = ?'),
+      upsertWebhook: db.prepare(`
+        INSERT INTO webhooks (session_id, url, secret, events_json, enabled, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          url = excluded.url,
+          secret = excluded.secret,
+          events_json = excluded.events_json,
+          enabled = excluded.enabled,
+          updated_at = excluded.updated_at
+      `),
+      getWebhook: db.prepare('SELECT * FROM webhooks WHERE session_id = ?'),
+      deleteWebhook: db.prepare('DELETE FROM webhooks WHERE session_id = ?'),
+      ping: db.prepare('SELECT 1 AS ok'),
+    };
+  }
+
+  public close(): void {
+    if (this.db === null) {
+      return;
+    }
+    try {
+      if (this.dbPath !== ':memory:') {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      }
+    } finally {
+      this.db.close();
+      this.db = null;
+      this.stmts = null;
+    }
+  }
+
+  public ping(): boolean {
+    if (this.stmts === null) {
+      return false;
+    }
+    try {
+      const row = this.stmts.ping.get() as { ok: number } | undefined;
+      return row?.ok === 1;
+    } catch {
+      return false;
+    }
+  }
+
+  private requireReady(): { db: DatabaseSync; stmts: PreparedStatements } {
+    if (this.db === null || this.stmts === null) {
+      throw new Error('SqliteStorageAdapter not initialized. Call init() first.');
+    }
+    return { db: this.db, stmts: this.stmts };
+  }
+
+  public createSession(input: CreateSessionInput): SessionRecord {
+    const { stmts } = this.requireReady();
+    const existing = this.getSession(input.id);
+    if (existing !== undefined) {
+      throw new SessionAlreadyExistsError(input.id);
+    }
+    const now = Date.now();
+    stmts.insertSession.run(input.id, input.ownerId, input.label ?? null, input.status, now, now);
+    const created = this.getSession(input.id);
+    if (created === undefined) {
+      throw new Error(`Failed to read back created session "${input.id}"`);
+    }
+    return created;
+  }
+
+  public getSession(sessionId: string): SessionRecord | undefined {
+    const { stmts } = this.requireReady();
+    const row = stmts.getSession.get(sessionId) as SessionRow | undefined;
+    return row !== undefined ? mapSessionRow(row) : undefined;
+  }
+
+  public listSessions(ownerId?: string): SessionRecord[] {
+    const { stmts } = this.requireReady();
+    const rows = (ownerId !== undefined
+      ? stmts.listOwnerSessions.all(ownerId)
+      : stmts.listAllSessions.all()) as unknown as SessionRow[];
+    return rows.map(mapSessionRow);
+  }
+
+  public updateSessionStatus(
+    sessionId: string,
+    status: SessionStatus,
+    extra: UpdateSessionStatusExtra = {},
+  ): void {
+    const { stmts } = this.requireReady();
+    const updateErrorFlag = extra.lastError !== undefined ? 1 : 0;
+    const result = stmts.updateSessionStatus.run(
+      status,
+      extra.jid ?? null,
+      updateErrorFlag,
+      extra.lastError ?? null,
+      Date.now(),
+      sessionId,
+    );
+    if (result.changes === 0) {
+      throw new SessionNotFoundError(sessionId);
+    }
+  }
+
+  public deleteSession(sessionId: string): boolean {
+    const { stmts } = this.requireReady();
+    const result = stmts.deleteSession.run(sessionId);
+    return Number(result.changes) > 0;
+  }
+
+  public getAuthCreds(sessionId: string): Buffer | undefined {
+    const { stmts } = this.requireReady();
+    const row = stmts.getAuthCreds.get(sessionId) as { encrypted_blob: Uint8Array } | undefined;
+    return row !== undefined ? Buffer.from(row.encrypted_blob) : undefined;
+  }
+
+  public setAuthCreds(sessionId: string, encryptedBlob: Buffer): void {
+    const { db, stmts } = this.requireReady();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      stmts.upsertAuthCreds.run(sessionId, encryptedBlob, Date.now());
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  public getAuthKeys(
+    sessionId: string,
+    keyType: string,
+    ids: readonly string[],
+  ): Map<string, Buffer> {
+    const { stmts } = this.requireReady();
+    const result = new Map<string, Buffer>();
+    for (const id of ids) {
+      const row = stmts.getAuthKey.get(sessionId, keyType, id) as
+        { encrypted_blob: Uint8Array } | undefined;
+      if (row !== undefined) {
+        result.set(id, Buffer.from(row.encrypted_blob));
+      }
+    }
+    return result;
+  }
+
+  public setAuthKeys(sessionId: string, entries: readonly AuthKeyWriteEntry[]): void {
+    if (entries.length === 0) {
+      return;
+    }
+    const { db, stmts } = this.requireReady();
+    const now = Date.now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const entry of entries) {
+        if (entry.encryptedBlob === null) {
+          stmts.deleteAuthKey.run(sessionId, entry.keyType, entry.keyId);
+        } else {
+          stmts.upsertAuthKey.run(sessionId, entry.keyType, entry.keyId, entry.encryptedBlob, now);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  public listAuthKeyIds(sessionId: string, keyType: string): string[] {
+    const { stmts } = this.requireReady();
+    const rows = stmts.listAuthKeyIds.all(sessionId, keyType) as Array<{ key_id: string }>;
+    return rows.map((r) => r.key_id);
+  }
+
+  public clearAuthState(sessionId: string): void {
+    const { db, stmts } = this.requireReady();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      stmts.deleteCredsBySession.run(sessionId);
+      stmts.deleteKeysBySession.run(sessionId);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  public upsertWebhook(input: UpsertWebhookInput): WebhookConfig {
+    const { stmts } = this.requireReady();
+    const now = Date.now();
+    stmts.upsertWebhook.run(
+      input.sessionId,
+      input.url,
+      input.secret,
+      JSON.stringify(input.events),
+      input.enabled ? 1 : 0,
+      now,
+      now,
+    );
+    const saved = this.getWebhook(input.sessionId);
+    if (saved === undefined) {
+      throw new Error(`Failed to read back webhook for session "${input.sessionId}"`);
+    }
+    return saved;
+  }
+
+  public getWebhook(sessionId: string): WebhookConfig | undefined {
+    const { stmts } = this.requireReady();
+    const row = stmts.getWebhook.get(sessionId) as WebhookRow | undefined;
+    return row !== undefined ? mapWebhookRow(row) : undefined;
+  }
+
+  public deleteWebhook(sessionId: string): boolean {
+    const { stmts } = this.requireReady();
+    const result = stmts.deleteWebhook.run(sessionId);
+    return Number(result.changes) > 0;
+  }
+}
+
+function mapSessionRow(row: SessionRow): SessionRecord {
+  const base: SessionRecord = {
+    id: row.id,
+    ownerId: row.owner_id,
+    status: row.status as SessionStatus,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  return {
+    ...base,
+    ...(row.label !== null ? { label: row.label } : {}),
+    ...(row.jid !== null ? { jid: row.jid } : {}),
+    ...(row.last_error !== null ? { lastError: row.last_error } : {}),
+  };
+}
+
+function mapWebhookRow(row: WebhookRow): WebhookConfig {
+  return {
+    sessionId: row.session_id,
+    url: row.url,
+    secret: row.secret,
+    events: JSON.parse(row.events_json) as string[],
+    enabled: row.enabled === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
