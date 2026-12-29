@@ -121,6 +121,7 @@ describe('API & SessionManager integration (simulated provider)', () => {
       provider,
       eventBus,
       logger,
+      storage,
     });
 
     resourceMonitor = new ResourceMonitor(sessionManager);
@@ -230,6 +231,7 @@ describe('API & SessionManager integration (simulated provider)', () => {
         provider,
         eventBus,
         logger,
+        storage,
       }),
       resourceMonitor,
       eventBus,
