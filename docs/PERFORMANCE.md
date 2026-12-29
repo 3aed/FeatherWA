@@ -4,38 +4,55 @@
 
 - **No browser runtime**: Eliminates Chromium's ~150–400 MB baseline per instance.
 - **No full history sync**: `BaileysProvider` sets `syncFullHistory: false` and `shouldSyncHistoryMessage: () => false`.
-- **On-demand media**: Media is only referenced/streamed when explicitly sent; incoming media is not eagerly buffered.
-- **Bounded structures**: `BoundedQueue` and `BoundedLruCache` prevent unbounded memory growth in webhook delivery and caches.
-- **Deterministic cleanup**: Sockets remove all event listeners (`removeAllListeners`) and reconnect timers are cleared on disconnect/delete.
+- **On-demand media**: Media is downloaded via bounded streaming (`10 MB` max) only when explicitly sent; incoming media is not eagerly buffered.
+- **Bounded structures**: `BoundedQueue`, `BoundedLruCache`, and `BoundedBaileysCache` (`256` entries, `5m` TTL) prevent unbounded memory growth.
+- **Tuned SQLite WAL**: `cache_size = -4000` (4 MB bounded cache), `mmap_size = 0`, `wal_autocheckpoint = 1000`.
+- **Deterministic cleanup**: Sockets remove all event listeners (`removeAllListeners`), flush retry caches, and clear reconnect timers on disconnect/delete.
 
 ## 2. Reproducible Benchmark Methodology
 
-Benchmarks are strictly separated into:
+Benchmarks are strictly separated into **Simulated Engine/Storage Benchmarks** and **Real WhatsApp Session Measurements**:
 
-1. **Simulated Micro-Benchmarks (`tests/benchmark/`)**: Measure idle server RSS, SQLite encrypted auth read/write latency, and `EventBus` dispatch throughput without real WhatsApp credentials.
-2. **Real-Session Benchmarks (Phase 1 Measured Results)**:
+### A. Real WhatsApp Session Measurements (1 Live Session)
 
-Measured on Windows (Node.js `v26.13.1`, Baileys `7.3.1`, SQLite WAL):
+Measured on Windows (Node.js `v26.13.1`, Baileys `7.3.1`, file-backed SQLite WAL, compiled `apps/server/dist/index.js`):
 
-| Metric               | Minimal Baileys Baseline (`compare-baseline.ts`) | FeatherWA Idle Server (`compare-baseline.ts`) | FeatherWA Live Connected Session (`phase1-live`, after restart) |
-| :------------------- | :----------------------------------------------- | :-------------------------------------------- | :-------------------------------------------------------------- |
-| **RSS Memory**       | `137.32 MB`                                      | `145.07 MB` (`tsx`)                           | `111.31 – 111.63 MB` (`node dist/index.js`)                     |
-| **Heap Used**        | `35.03 MB`                                       | `41.70 MB`                                    | `31.30 – 32.44 MB`                                              |
-| **External Memory**  | `36.48 MB`                                       | `37.93 MB`                                    | `11.81 MB`                                                      |
-| **Startup / Import** | `1753.97 ms`                                     | `2350.91 ms` (`tsx`)                          | —                                                               |
-| **Event Loop Lag**   | —                                                | `0 ms`                                        | `30.76 – 34.11 ms`                                              |
+| Metric              | Minimal Baileys Baseline (`compare-baseline.ts`) | FeatherWA Live Connected Session (`phase1-live`, post-restart) |
+| :------------------ | :----------------------------------------------- | :------------------------------------------------------------- |
+| **RSS Memory**      | `137.32 MB`                                      | `111.31 – 111.63 MB`                                           |
+| **Heap Used**       | `35.03 MB`                                       | `31.30 – 32.44 MB`                                             |
+| **External Memory** | `36.48 MB`                                       | `11.81 MB`                                                     |
+| **Event Loop Lag**  | —                                                | `30.76 – 34.11 ms`                                             |
 
-3. **Multi-Session Engine & Storage Scaling (Phase 2 Simulated Benchmark, `tests/benchmark/multi-session-bench.ts`)**:
+### B. Isolated Multi-Session Simulated Benchmarks (`tests/benchmark/multi-session-bench.ts`)
 
-Measured using compiled JavaScript (`packages/*/dist/index.js`) with `SimulatedBenchmarkProvider`, in-memory SQLite WAL, AES-256-GCM encrypted auth persistence, and 200 outbound `MessageService` dispatches per tier:
+Each tier (`0, 1, 5, 10, 25, 50` simulated sessions) was executed in an independent `node` child process (`3` repetitions per tier, compiled JavaScript with zero `tsx` overhead) with AES-256-GCM encrypted auth persistence and `200` outbound `MessageService` dispatches per tier.
 
-| Simulated Sessions | Total RSS (`MB`) | Delta RSS (`MB`) | Incremental RSS / Session | Heap Used (`MB`) | `p50` (`ms`) | `p95` (`ms`) | `p99` (`ms`) |
-| :----------------- | :--------------- | :--------------- | :------------------------ | :--------------- | :----------- | :----------- | :----------- |
-| `0`                | `138.71`         | `0.00`           | —                         | `39.22`          | —            | —            | —            |
-| `1`                | `140.50`         | `1.20`           | `1224.0 KB`               | `40.56`          | `0.045`      | `0.331`      | `2.955`      |
-| `5`                | `142.10`         | `1.10`           | `224.8 KB`                | `41.72`          | `0.038`      | `0.130`      | `0.341`      |
-| `10`               | `144.18`         | `1.54`           | `157.2 KB`                | `33.79`          | `0.028`      | `0.186`      | `0.871`      |
-| `25`               | `144.09`         | `0.19`           | `7.8 KB`                  | `35.33`          | `0.019`      | `0.099`      | `0.631`      |
-| `50`               | `146.54`         | `2.04`           | `41.8 KB`                 | `38.04`          | `0.021`      | `0.065`      | `0.687`      |
+#### In-Memory SQLite (`journal_mode = memory`)
 
-_Note: All numbers above are actual observed measurements from this machine; simulated session metrics isolate FeatherWA engine + SQLite + crypto overhead and do not include live WhatsApp WebSocket/Signal traffic. A 24-hour continuous soak test has not been executed yet._
+| Simulated Sessions | Median RSS (`MB`) | Peak RSS (`MB`) | Delta vs 0-Session (`MB`) | Incremental / Session | Median CPU (`ms`) | `p50` (`ms`) | `p95` (`ms`) | `p99` (`ms`) |
+| :----------------- | :---------------- | :-------------- | :------------------------ | :-------------------- | :---------------- | :----------- | :----------- | :----------- |
+| `0`                | `94.26`           | `94.64`         | `0.00`                    | —                     | `0`               | —            | —            | —            |
+| `1`                | `95.00`           | `95.02`         | `+0.74`                   | `757.8 KB`            | `16`              | `0.037`      | `0.181`      | `0.617`      |
+| `5`                | `95.19`           | `95.28`         | `+0.93`                   | `190.5 KB`            | `16`              | `0.027`      | `0.106`      | `0.174`      |
+| `10`               | `95.40`           | `95.41`         | `+1.14`                   | `116.7 KB`            | `16`              | `0.035`      | `0.151`      | `0.766`      |
+| `25`               | `95.73`           | `95.87`         | `+1.47`                   | `60.2 KB`             | `31`              | `0.033`      | `0.123`      | `0.190`      |
+| `50`               | `97.23`           | `97.25`         | `+2.97`                   | `60.8 KB`             | `32`              | `0.027`      | `0.102`      | `0.257`      |
+
+#### File-Backed SQLite (`journal_mode = wal`)
+
+| Simulated Sessions | Median RSS (`MB`) | Peak RSS (`MB`) | Delta vs 0-Session (`MB`) | Incremental / Session | Median CPU (`ms`) | `p50` (`ms`) | `p95` (`ms`) | `p99` (`ms`) |
+| :----------------- | :---------------- | :-------------- | :------------------------ | :-------------------- | :---------------- | :----------- | :----------- | :----------- |
+| `0`                | `94.18`           | `94.37`         | `0.00`                    | —                     | `0`               | —            | —            | —            |
+| `1`                | `95.17`           | `95.47`         | `+0.99`                   | `1013.8 KB`           | `16`              | `0.032`      | `0.117`      | `0.510`      |
+| `5`                | `95.23`           | `95.26`         | `+1.05`                   | `215.0 KB`            | `31`              | `0.047`      | `0.147`      | `0.622`      |
+| `10`               | `95.16`           | `95.62`         | `+0.98`                   | `100.4 KB`            | `16`              | `0.028`      | `0.103`      | `0.222`      |
+| `25`               | `95.80`           | `95.86`         | `+1.62`                   | `66.4 KB`             | `32`              | `0.028`      | `0.100`      | `0.196`      |
+| `50`               | `96.95`           | `97.08`         | `+2.77`                   | `56.7 KB`             | `93`              | `0.050`      | `0.268`      | `1.766`      |
+
+### C. Soak Testing
+
+- **CI-compatible short soak test**: `tests/unit/soak.test.ts` (5 simulated sessions, 100 dispatches).
+- **24-hour soak runner**: `tests/benchmark/soak-runner.ts` (configurable `--duration-ms`, `--interval-ms`, `--sessions`, `--file`).
+
+_Note: Simulated session benchmarks measure FeatherWA engine, SQLite WAL, and AES-256-GCM overhead only; they do not represent 50 concurrent live WhatsApp WebSocket/Signal connections. A 24-hour continuous soak test has not been executed yet._
