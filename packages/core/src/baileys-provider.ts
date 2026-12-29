@@ -6,6 +6,7 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   type AuthenticationCreds,
   type AuthenticationState,
+  type CacheStore,
   type SignalDataSet,
   type SignalDataTypeMap,
   type WASocket,
@@ -44,6 +45,7 @@ export class BaileysProvider implements WhatsAppProvider {
   private readonly connectTimeoutMs: number;
   private readonly sockets = new Map<string, WASocket>();
   private readonly connectedSessions = new Set<string>();
+  private readonly retryCaches = new Map<string, BoundedBaileysCache>();
   private readonly handlers = new Set<ProviderEventHandler>();
   private readonly seenInboundIds = new BoundedLruCache<string, true>(4_096, 5 * 60_000);
 
@@ -71,6 +73,8 @@ export class BaileysProvider implements WhatsAppProvider {
 
     const { state, saveCreds } = this.createAuthState(sessionId);
     const sockLogger = this.logger.child({ sessionId, level: 'warn' });
+    const retryCache = new BoundedBaileysCache(256, 5 * 60_000);
+    this.retryCaches.set(sessionId, retryCache);
 
     const sock = makeWASocket({
       auth: {
@@ -83,6 +87,7 @@ export class BaileysProvider implements WhatsAppProvider {
       shouldSyncHistoryMessage: () => false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
+      msgRetryCounterCache: retryCache,
     });
 
     this.sockets.set(sessionId, sock);
@@ -313,6 +318,11 @@ export class BaileysProvider implements WhatsAppProvider {
   private cleanupSocket(sessionId: string, sock: WASocket): void {
     this.connectedSessions.delete(sessionId);
     this.sockets.delete(sessionId);
+    const retryCache = this.retryCaches.get(sessionId);
+    if (retryCache !== undefined) {
+      retryCache.flushAll();
+      this.retryCaches.delete(sessionId);
+    }
     try {
       sock.ev.removeAllListeners('creds.update');
       sock.ev.removeAllListeners('connection.update');
@@ -396,5 +406,29 @@ function mapBaileysAckStatus(code: number): MessageAckStatus {
       return 'played';
     default:
       return 'pending';
+  }
+}
+
+class BoundedBaileysCache implements CacheStore {
+  private readonly cache: BoundedLruCache<string, unknown>;
+
+  constructor(capacity: number, ttlMs: number) {
+    this.cache = new BoundedLruCache<string, unknown>(capacity, ttlMs);
+  }
+
+  public get<T>(key: string): T | undefined {
+    return this.cache.get(key) as T | undefined;
+  }
+
+  public set<T>(key: string, value: T): void {
+    this.cache.set(key, value);
+  }
+
+  public del(key: string): void {
+    this.cache.delete(key);
+  }
+
+  public flushAll(): void {
+    this.cache.clear();
   }
 }

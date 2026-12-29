@@ -5,16 +5,36 @@ export interface SessionCountProvider {
   getCounts(): { activeSessions: number; connectedSessions: number };
 }
 
+export interface OperationalMetricsProvider {
+  getMetrics(): {
+    totalReconnects: number;
+    webhookPending: number;
+    webhookDropped: number;
+  };
+}
+
+export interface ExtendedResourceSnapshot extends ResourceSnapshot {
+  readonly totalReconnects: number;
+  readonly webhookPending: number;
+  readonly webhookDropped: number;
+}
+
 /**
- * Lightweight runtime resource monitor for RSS, heap, CPU, and event loop lag.
+ * Lightweight runtime resource monitor for RSS, heap, CPU, event loop lag,
+ * and operational queue/reconnect pressure.
  */
 export class ResourceMonitor {
   private readonly sessionCounts: SessionCountProvider;
+  private readonly operationalMetrics: OperationalMetricsProvider | undefined;
   private histogram: ReturnType<typeof monitorEventLoopDelay> | null = null;
   private lastCpuUsage = process.cpuUsage();
 
-  constructor(sessionCounts: SessionCountProvider) {
+  constructor(
+    sessionCounts: SessionCountProvider,
+    operationalMetrics?: OperationalMetricsProvider,
+  ) {
     this.sessionCounts = sessionCounts;
+    this.operationalMetrics = operationalMetrics;
   }
 
   public start(): void {
@@ -33,7 +53,7 @@ export class ResourceMonitor {
     }
   }
 
-  public snapshot(): ResourceSnapshot {
+  public snapshot(): ExtendedResourceSnapshot {
     const mem = process.memoryUsage();
     const cpuDelta = process.cpuUsage(this.lastCpuUsage);
     this.lastCpuUsage = process.cpuUsage();
@@ -45,6 +65,11 @@ export class ResourceMonitor {
     }
 
     const { activeSessions, connectedSessions } = this.sessionCounts.getCounts();
+    const op = this.operationalMetrics?.getMetrics() ?? {
+      totalReconnects: 0,
+      webhookPending: 0,
+      webhookDropped: 0,
+    };
 
     return {
       timestamp: Date.now(),
@@ -57,6 +82,9 @@ export class ResourceMonitor {
       eventLoopLagMs,
       activeSessions,
       connectedSessions,
+      totalReconnects: op.totalReconnects,
+      webhookPending: op.webhookPending,
+      webhookDropped: op.webhookDropped,
     };
   }
 }

@@ -136,30 +136,41 @@ export class SessionManager implements SessionCountProvider {
   }
 
   /**
-   * Safely recovers sessions that were active prior to process restart.
-   * Never restores explicitly disconnected, logged_out, created, or failed sessions.
+   * Safely recovers sessions that were active prior to process restart using
+   * bounded startup concurrency. Never restores disconnected, logged_out, created, or failed sessions.
    */
-  public async recoverPersistedSessions(): Promise<void> {
-    const all = this.storage.listSessions();
-    for (const session of all) {
-      if (
-        session.status !== 'connected' &&
-        session.status !== 'connecting' &&
-        session.status !== 'reconnecting'
-      ) {
-        continue;
-      }
-      try {
-        if (session.status === 'connected') {
-          this.transitionStatus(session, 'reconnecting', {
-            lastError: 'Recovering session after restart',
-          });
-        }
-        await this.connectSession(session.id, session.ownerId);
-      } catch (err) {
-        this.logger.warn({ err, sessionId: session.id }, 'Failed to recover persisted session');
-      }
+  public async recoverPersistedSessions(concurrency = 3): Promise<void> {
+    const eligible = this.storage
+      .listSessions()
+      .filter(
+        (s) => s.status === 'connected' || s.status === 'connecting' || s.status === 'reconnecting',
+      );
+    if (eligible.length === 0) {
+      return;
     }
+
+    const workerCount = Math.max(1, Math.min(concurrency, eligible.length));
+    let cursor = 0;
+
+    const runWorker = async (): Promise<void> => {
+      while (cursor < eligible.length) {
+        const session = eligible[cursor];
+        cursor += 1;
+        if (session === undefined) break;
+        try {
+          if (session.status === 'connected') {
+            this.transitionStatus(session, 'reconnecting', {
+              lastError: 'Recovering session after restart',
+            });
+          }
+          await this.connectSession(session.id, session.ownerId);
+        } catch (err) {
+          this.logger.warn({ err, sessionId: session.id }, 'Failed to recover persisted session');
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   }
 
   public getSessionQr(id: string, ownerId: string): QrCodeSnapshot | undefined {

@@ -153,6 +153,12 @@ describe('API & SessionManager integration (simulated provider)', () => {
     expect(ready.status).toBe(200);
     const readyJson = (await ready.json()) as { status: string };
     expect(readyJson.status).toBe('ready');
+
+    const metrics = await app.request('/metrics');
+    expect(metrics.status).toBe(200);
+    const metricsText = await metrics.text();
+    expect(metricsText).toContain('featherwa_process_rss_bytes');
+    expect(metricsText).toContain('featherwa_sessions_active');
   });
 
   it('enforces API key authentication and session ownership', async () => {

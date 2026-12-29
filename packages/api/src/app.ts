@@ -144,6 +144,45 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     return c.json({ status: 'ready', storage: 'ok' });
   });
 
+  app.get('/metrics', (c) => {
+    const s = deps.resourceMonitor.snapshot();
+    const lines = [
+      '# HELP featherwa_process_rss_bytes Process resident set size in bytes',
+      '# TYPE featherwa_process_rss_bytes gauge',
+      `featherwa_process_rss_bytes ${s.rssBytes}`,
+      '# HELP featherwa_process_heap_used_bytes Process heap used in bytes',
+      '# TYPE featherwa_process_heap_used_bytes gauge',
+      `featherwa_process_heap_used_bytes ${s.heapUsedBytes}`,
+      '# HELP featherwa_process_heap_total_bytes Process heap total in bytes',
+      '# TYPE featherwa_process_heap_total_bytes gauge',
+      `featherwa_process_heap_total_bytes ${s.heapTotalBytes}`,
+      '# HELP featherwa_process_external_bytes Process external memory in bytes',
+      '# TYPE featherwa_process_external_bytes gauge',
+      `featherwa_process_external_bytes ${s.externalBytes}`,
+      '# HELP featherwa_event_loop_lag_ms Mean event loop lag in milliseconds',
+      '# TYPE featherwa_event_loop_lag_ms gauge',
+      `featherwa_event_loop_lag_ms ${s.eventLoopLagMs}`,
+      '# HELP featherwa_sessions_active Total registered sessions',
+      '# TYPE featherwa_sessions_active gauge',
+      `featherwa_sessions_active ${s.activeSessions}`,
+      '# HELP featherwa_sessions_connected Currently connected sessions',
+      '# TYPE featherwa_sessions_connected gauge',
+      `featherwa_sessions_connected ${s.connectedSessions}`,
+      '# HELP featherwa_reconnects_total Total scheduled reconnect attempts',
+      '# TYPE featherwa_reconnects_total counter',
+      `featherwa_reconnects_total ${s.totalReconnects}`,
+      '# HELP featherwa_webhook_queue_pending Pending webhook deliveries in queue',
+      '# TYPE featherwa_webhook_queue_pending gauge',
+      `featherwa_webhook_queue_pending ${s.webhookPending}`,
+      '# HELP featherwa_webhook_queue_dropped Dropped webhook deliveries due to queue cap',
+      '# TYPE featherwa_webhook_queue_dropped counter',
+      `featherwa_webhook_queue_dropped ${s.webhookDropped}`,
+    ];
+    return c.text(`${lines.join('\n')}\n`, 200, {
+      'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+    });
+  });
+
   const v1 = new Hono<{ Variables: AppVariables }>();
   v1.use('*', async (c, next) => {
     const contentLength = c.req.header('content-length');

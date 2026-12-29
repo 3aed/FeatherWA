@@ -82,6 +82,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec('PRAGMA busy_timeout = 5000;');
     db.exec('PRAGMA temp_store = MEMORY;');
+    db.exec('PRAGMA cache_size = -4000;');
+    db.exec('PRAGMA mmap_size = 0;');
+    db.exec('PRAGMA wal_autocheckpoint = 1000;');
 
     runMigrations(db);
 

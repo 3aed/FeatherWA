@@ -51,7 +51,16 @@ function main(): void {
     maxRetries: env.FEATHERWA_WEBHOOK_MAX_RETRIES,
   });
 
-  const resourceMonitor = new ResourceMonitor(sessionManager);
+  const resourceMonitor = new ResourceMonitor(sessionManager, {
+    getMetrics: () => {
+      const wh = webhookDispatcher.getStats();
+      return {
+        totalReconnects: lifecycle.getTotalReconnects(),
+        webhookPending: wh.pendingCount,
+        webhookDropped: wh.droppedCount,
+      };
+    },
+  });
   resourceMonitor.start();
 
   void sessionManager.recoverPersistedSessions();

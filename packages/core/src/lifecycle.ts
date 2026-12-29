@@ -27,6 +27,7 @@ export class ConnectionLifecycleManager {
   private readonly reconnectAttempts = new Map<string, number>();
   private readonly reconnectTimers = new Map<string, NodeJS.Timeout>();
   private readonly activeLocks = new Set<string>();
+  private totalReconnectsScheduled = 0;
 
   constructor(logger: Logger, policy: ReconnectPolicy = DEFAULT_RECONNECT_POLICY) {
     this.logger = logger.child({ component: 'ConnectionLifecycleManager' });
@@ -67,6 +68,10 @@ export class ConnectionLifecycleManager {
     return this.reconnectAttempts.get(sessionId) ?? 0;
   }
 
+  public getTotalReconnects(): number {
+    return this.totalReconnectsScheduled;
+  }
+
   public computeBackoffMs(attempt: number): number {
     const exponential = Math.min(
       this.policy.maxDelayMs,
@@ -89,6 +94,7 @@ export class ConnectionLifecycleManager {
 
     this.cancelReconnect(sessionId);
     this.reconnectAttempts.set(sessionId, attempt + 1);
+    this.totalReconnectsScheduled += 1;
     const delayMs = this.computeBackoffMs(attempt);
 
     this.logger.info({ sessionId, attempt: attempt + 1, delayMs }, 'Scheduling session reconnect');
