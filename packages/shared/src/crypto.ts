@@ -13,21 +13,42 @@ const IV_LENGTH = 12;
 const AUTH_TAG_LENGTH = 16;
 const KEY_LENGTH = 32;
 
+const KNOWN_INSECURE_HEX_KEYS = new Set([
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+]);
+
 /**
  * Parses a 32-byte encryption key from a 64-char hex string or base64 string.
+ * Rejects known example keys and degenerate all-same-byte keys.
  */
 export function parseEncryptionKey(raw: string): Buffer {
   const trimmed = raw.trim();
+  let key: Buffer | null = null;
   if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
-    return Buffer.from(trimmed, 'hex');
+    if (KNOWN_INSECURE_HEX_KEYS.has(trimmed.toLowerCase())) {
+      throw new ValidationError(
+        'FEATHERWA_ENCRYPTION_KEY uses a known insecure example key; generate a random 32-byte key',
+      );
+    }
+    key = Buffer.from(trimmed, 'hex');
+  } else {
+    const b64 = Buffer.from(trimmed, 'base64');
+    if (b64.length === KEY_LENGTH) {
+      key = b64;
+    }
   }
-  const b64 = Buffer.from(trimmed, 'base64');
-  if (b64.length === KEY_LENGTH) {
-    return b64;
+  if (key === null) {
+    throw new ValidationError(
+      'FEATHERWA_ENCRYPTION_KEY must be a 32-byte key encoded as 64 hex chars or base64',
+    );
   }
-  throw new ValidationError(
-    'FEATHERWA_ENCRYPTION_KEY must be a 32-byte key encoded as 64 hex chars or base64',
-  );
+  // Reject all-zeros or uniform repeated-byte keys
+  const firstByte = key[0];
+  if (key.every((b) => b === firstByte)) {
+    throw new ValidationError('FEATHERWA_ENCRYPTION_KEY must not be a uniform repeated-byte key');
+  }
+  return key;
 }
 
 /**

@@ -59,10 +59,12 @@ jobs:
 
       - name: Smoke test container
         run: |
+          ENC_KEY=$(openssl rand -hex 32)
+          API_KEY=$(openssl rand -hex 16)
           docker run -d --name featherwa-smoke \
-            -p 3000:3000 \
-            -e FEATHERWA_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
-            -e FEATHERWA_API_KEYS=ci-tenant:ci-secret-key \
+            -p 127.0.0.1:3000:3000 \
+            -e FEATHERWA_ENCRYPTION_KEY="$ENC_KEY" \
+            -e FEATHERWA_API_KEYS="ci-tenant:$API_KEY" \
             featherwa:ci
           trap 'docker logs featherwa-smoke || true; docker rm -f featherwa-smoke || true' EXIT
           for i in $(seq 1 20); do
@@ -76,7 +78,7 @@ jobs:
           curl -sf http://127.0.0.1:3000/ready
           curl -sf -X POST http://127.0.0.1:3000/v1/sessions \
             -H "content-type: application/json" \
-            -H "x-api-key: ci-secret-key" \
+            -H "x-api-key: $API_KEY" \
             -d '{"id":"ci-smoke-session"}'
           curl -sf http://127.0.0.1:3000/v1/sessions \
-            -H "x-api-key: ci-secret-key" | grep -q "ci-smoke-session"
+            -H "x-api-key: $API_KEY" | grep -q "ci-smoke-session"
