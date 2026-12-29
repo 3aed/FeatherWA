@@ -1,0 +1,12 @@
+name: Feature Request
+description: Propose an enhancement to FeatherWA
+title: '[Feature]: '
+labels: ['enhancement']
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this solve while preserving FeatherWA's lightweight, browserless design?
+    validations:
+      required: true

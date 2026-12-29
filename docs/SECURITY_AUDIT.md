@@ -20,7 +20,8 @@
 - `pnpm audit --prod` / `pnpm audit`: **0 known vulnerabilities** (`baileys@7.3.1`, `hono@^5.0.6`, `@hono/node-server@^2.2.0`, `zod@^4.6.6`).
 - Secret scan: Zero private keys, API tokens, or `.env` files committed.
 
-## 3. Pending Release Qualification Items
+## 3. Unofficial Protocol Risk & Release Qualification Status
 
-- **24-hour continuous soak test**: Runner implemented (`tests/benchmark/soak-runner.ts`), not yet executed for a full 24-hour window.
-- **Multi-account live WhatsApp scaling**: Verified with 1 live account (`phase1-live`); multi-account live scaling remains pending.
+- **Unofficial WhatsApp Protocol Risk**: FeatherWA relies on Baileys (`7.3.1`), an unofficial WhatsApp Web client library. Protocol changes, rate limits, or account enforcement by Meta/WhatsApp can disrupt connectivity. FeatherWA enforces consent-oriented safeguards and avoids unsolicited bulk messaging features.
+- **24-hour continuous soak test**: Runner implemented (`tests/benchmark/soak-runner.ts`), **not yet executed** for a full 24-hour window (blocking GA/public release).
+- **Multi-account live WhatsApp scaling**: Verified with 1 live account (`phase1-live`); multi-account live scaling remains **pending** (blocking GA/public release).
