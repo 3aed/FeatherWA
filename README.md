@@ -41,11 +41,13 @@ pnpm test
 
 ## Documentation
 
+- [REST API & Webhooks](docs/API.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Session Lifecycle](docs/SESSION_LIFECYCLE.md)
 - [Security](docs/SECURITY.md)
 - [Performance & Benchmarks](docs/PERFORMANCE.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 
 ## License

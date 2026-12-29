@@ -47,6 +47,40 @@ export interface SessionPublicInfo {
   readonly updatedAt: number;
 }
 
+export interface WebhookEventEnvelope {
+  readonly id: string;
+  readonly version: '1.0';
+  readonly type: ProviderEvent['type'];
+  readonly sessionId: string;
+  readonly timestamp: number;
+  readonly data: ProviderEvent;
+}
+
+export type WebhookDeliveryStatus = 'pending' | 'delivered' | 'dead_letter';
+
+export interface WebhookDeliveryRecord {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly payloadJson: string;
+  readonly url: string;
+  readonly secret: string;
+  readonly status: WebhookDeliveryStatus;
+  readonly attemptCount: number;
+  readonly nextAttemptAt: number;
+  readonly lastError?: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface WebhookDeliveryStats {
+  readonly sessionId: string;
+  readonly pending: number;
+  readonly delivered: number;
+  readonly deadLetter: number;
+}
+
 export interface WebhookConfig {
   readonly sessionId: string;
   readonly url: string;
@@ -65,12 +99,13 @@ export interface OutboundTextMessage {
 }
 
 export interface OutboundMediaMessage {
-  readonly type: 'image' | 'document';
+  readonly type: 'image' | 'document' | 'audio' | 'video';
   readonly to: string;
   readonly mediaUrl: string;
   readonly mimeType: string;
   readonly fileName?: string | undefined;
   readonly caption?: string | undefined;
+  readonly ptt?: boolean | undefined;
   readonly idempotencyKey?: string | undefined;
 }
 

@@ -73,7 +73,10 @@ function main(): void {
     eventBus,
     logger,
     apiKeys,
+    enableDocsUi: env.FEATHERWA_ENABLE_DOCS_UI,
   });
+
+  webhookDispatcher.recoverPending();
 
   const server = serve(
     {

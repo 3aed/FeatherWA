@@ -15,6 +15,7 @@ import {
 } from '@featherwa/shared';
 import type { StorageAdapter } from '@featherwa/storage';
 import type { EventBus, MessageService, ResourceMonitor, SessionManager } from '@featherwa/core';
+import { getOpenApiSpec } from './openapi.js';
 
 export interface AppVariables {
   ownerId: string;
@@ -31,6 +32,7 @@ export interface ApiDependencies {
   readonly maxBodyBytes?: number;
   readonly rateLimitMaxRequests?: number;
   readonly rateLimitWindowMs?: number;
+  readonly enableDocsUi?: boolean;
 }
 
 function createAuthMiddleware(
@@ -101,6 +103,7 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
   const maxBodyBytes = deps.maxBodyBytes ?? 65_536;
   const rateLimitMaxRequests = deps.rateLimitMaxRequests ?? 120;
   const rateLimitWindowMs = deps.rateLimitWindowMs ?? 60_000;
+  const enableDocsUi = deps.enableDocsUi ?? false;
 
   app.onError((err, c) => {
     if (err instanceof FeatherWAError) {
@@ -182,6 +185,30 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
       'content-type': 'text/plain; version=0.0.4; charset=utf-8',
     });
   });
+
+  app.get('/v1/openapi.json', (c) => {
+    return c.json(getOpenApiSpec());
+  });
+
+  if (enableDocsUi) {
+    app.get('/docs', (c) => {
+      return c.html(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>FeatherWA API Docs</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script>
+    window.ui = SwaggerUIBundle({ url: '/v1/openapi.json', dom_id: '#swagger-ui' });
+  </script>
+</body>
+</html>`);
+    });
+  }
 
   const v1 = new Hono<{ Variables: AppVariables }>();
   v1.use('*', async (c, next) => {
@@ -341,6 +368,31 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     deps.sessionManager.requireOwnedSession(sessionId, ownerId);
     const deleted = deps.storage.deleteWebhook(sessionId);
     return c.json({ deleted });
+  });
+
+  v1.get('/sessions/:id/webhook/stats', (c) => {
+    const ownerId = c.get('ownerId');
+    const sessionId = c.req.param('id');
+    deps.sessionManager.requireOwnedSession(sessionId, ownerId);
+    const stats = deps.storage.getWebhookStats(sessionId);
+    return c.json({ stats });
+  });
+
+  v1.get('/sessions/:id/webhook/dead-letters', (c) => {
+    const ownerId = c.get('ownerId');
+    const sessionId = c.req.param('id');
+    deps.sessionManager.requireOwnedSession(sessionId, ownerId);
+    const deadLetters = deps.storage.listWebhookDeadLetters(sessionId).map((d) => ({
+      id: d.id,
+      eventId: d.eventId,
+      eventType: d.eventType,
+      url: d.url,
+      attemptCount: d.attemptCount,
+      lastError: d.lastError,
+      createdAt: d.createdAt,
+      updatedAt: d.updatedAt,
+    }));
+    return c.json({ deadLetters });
   });
 
   app.route('/v1', v1);

@@ -92,6 +92,29 @@ export function verifyHmacSha256(
   return constantTimeEqual(expected, signatureHex);
 }
 
+/**
+ * Verifies a FeatherWA webhook signature (`sha256=<hex>`) and enforces
+ * a replay-protection timestamp window (default 5 minutes).
+ */
+export function verifyWebhookSignature(
+  rawBody: string | Buffer,
+  secret: string,
+  signatureHeader: string,
+  timestampHeader: string,
+  maxSkewMs = 300_000,
+  nowMs = Date.now(),
+): boolean {
+  const ts = Number(timestampHeader);
+  if (!Number.isFinite(ts) || Math.abs(nowMs - ts) > maxSkewMs) {
+    return false;
+  }
+  const normalizedSig = signatureHeader.startsWith('sha256=')
+    ? signatureHeader.slice('sha256='.length)
+    : signatureHeader;
+  const bodyStr = typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8');
+  return verifyHmacSha256(`${timestampHeader}.${bodyStr}`, secret, normalizedSig);
+}
+
 export function constantTimeEqual(a: string, b: string): boolean {
   const hashA = createHash('sha256').update(a, 'utf8').digest();
   const hashB = createHash('sha256').update(b, 'utf8').digest();

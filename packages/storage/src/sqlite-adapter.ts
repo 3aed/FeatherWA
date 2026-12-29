@@ -7,10 +7,14 @@ import {
   type SessionRecord,
   type SessionStatus,
   type WebhookConfig,
+  type WebhookDeliveryRecord,
+  type WebhookDeliveryStats,
+  type WebhookDeliveryStatus,
 } from '@featherwa/shared';
 import type {
   AuthKeyWriteEntry,
   CreateSessionInput,
+  EnqueueWebhookDeliveryInput,
   StorageAdapter,
   UpdateSessionStatusExtra,
   UpsertWebhookInput,
@@ -38,6 +42,22 @@ interface WebhookRow {
   updated_at: number;
 }
 
+interface WebhookDeliveryRow {
+  id: string;
+  session_id: string;
+  event_id: string;
+  event_type: string;
+  payload_json: string;
+  url: string;
+  secret: string;
+  status: string;
+  attempt_count: number;
+  next_attempt_at: number;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
 interface PreparedStatements {
   insertSession: StatementSync;
   getSession: StatementSync;
@@ -56,6 +76,13 @@ interface PreparedStatements {
   upsertWebhook: StatementSync;
   getWebhook: StatementSync;
   deleteWebhook: StatementSync;
+  insertWebhookDelivery: StatementSync;
+  getDueWebhookDeliveries: StatementSync;
+  markWebhookDelivered: StatementSync;
+  scheduleWebhookRetry: StatementSync;
+  markWebhookDeadLetter: StatementSync;
+  getWebhookDeliveryCounts: StatementSync;
+  listWebhookDeadLetters: StatementSync;
   ping: StatementSync;
 }
 
@@ -146,6 +173,46 @@ export class SqliteStorageAdapter implements StorageAdapter {
       `),
       getWebhook: db.prepare('SELECT * FROM webhooks WHERE session_id = ?'),
       deleteWebhook: db.prepare('DELETE FROM webhooks WHERE session_id = ?'),
+      insertWebhookDelivery: db.prepare(`
+        INSERT INTO webhook_deliveries (
+          id, session_id, event_id, event_type, payload_json, url, secret,
+          status, attempt_count, next_attempt_at, last_error, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)
+      `),
+      getDueWebhookDeliveries: db.prepare(`
+        SELECT * FROM webhook_deliveries
+        WHERE status = 'pending' AND next_attempt_at <= ?
+        ORDER BY next_attempt_at ASC
+        LIMIT ?
+      `),
+      markWebhookDelivered: db.prepare(`
+        UPDATE webhook_deliveries
+        SET status = 'delivered', last_error = NULL, updated_at = ?
+        WHERE id = ?
+      `),
+      scheduleWebhookRetry: db.prepare(`
+        UPDATE webhook_deliveries
+        SET attempt_count = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
+        WHERE id = ?
+      `),
+      markWebhookDeadLetter: db.prepare(`
+        UPDATE webhook_deliveries
+        SET status = 'dead_letter', attempt_count = ?, last_error = ?, updated_at = ?
+        WHERE id = ?
+      `),
+      getWebhookDeliveryCounts: db.prepare(`
+        SELECT status, COUNT(*) AS cnt
+        FROM webhook_deliveries
+        WHERE session_id = ?
+        GROUP BY status
+      `),
+      listWebhookDeadLetters: db.prepare(`
+        SELECT * FROM webhook_deliveries
+        WHERE session_id = ? AND status = 'dead_letter'
+        ORDER BY updated_at DESC
+        LIMIT ?
+      `),
       ping: db.prepare('SELECT 1 AS ok'),
     };
   }
@@ -354,6 +421,89 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const result = stmts.deleteWebhook.run(sessionId);
     return Number(result.changes) > 0;
   }
+
+  public enqueueWebhookDelivery(input: EnqueueWebhookDeliveryInput): WebhookDeliveryRecord {
+    const { stmts } = this.requireReady();
+    const now = Date.now();
+    stmts.insertWebhookDelivery.run(
+      input.id,
+      input.sessionId,
+      input.eventId,
+      input.eventType,
+      input.payloadJson,
+      input.url,
+      input.secret,
+      input.nextAttemptAt,
+      now,
+      now,
+    );
+    return {
+      id: input.id,
+      sessionId: input.sessionId,
+      eventId: input.eventId,
+      eventType: input.eventType,
+      payloadJson: input.payloadJson,
+      url: input.url,
+      secret: input.secret,
+      status: 'pending',
+      attemptCount: 0,
+      nextAttemptAt: input.nextAttemptAt,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  public getDueWebhookDeliveries(nowMs: number, limit: number): WebhookDeliveryRecord[] {
+    const { stmts } = this.requireReady();
+    const rows = stmts.getDueWebhookDeliveries.all(nowMs, limit) as unknown as WebhookDeliveryRow[];
+    return rows.map(mapWebhookDeliveryRow);
+  }
+
+  public markWebhookDelivered(id: string): void {
+    const { stmts } = this.requireReady();
+    stmts.markWebhookDelivered.run(Date.now(), id);
+  }
+
+  public scheduleWebhookRetry(
+    id: string,
+    attemptCount: number,
+    nextAttemptAt: number,
+    lastError: string,
+  ): void {
+    const { stmts } = this.requireReady();
+    stmts.scheduleWebhookRetry.run(attemptCount, nextAttemptAt, lastError, Date.now(), id);
+  }
+
+  public markWebhookDeadLetter(id: string, attemptCount: number, lastError: string): void {
+    const { stmts } = this.requireReady();
+    stmts.markWebhookDeadLetter.run(attemptCount, lastError, Date.now(), id);
+  }
+
+  public getWebhookStats(sessionId: string): WebhookDeliveryStats {
+    const { stmts } = this.requireReady();
+    const rows = stmts.getWebhookDeliveryCounts.all(sessionId) as Array<{
+      status: string;
+      cnt: number;
+    }>;
+    let pending = 0;
+    let delivered = 0;
+    let deadLetter = 0;
+    for (const row of rows) {
+      if (row.status === 'pending') pending = row.cnt;
+      else if (row.status === 'delivered') delivered = row.cnt;
+      else if (row.status === 'dead_letter') deadLetter = row.cnt;
+    }
+    return { sessionId, pending, delivered, deadLetter };
+  }
+
+  public listWebhookDeadLetters(sessionId: string, limit = 50): WebhookDeliveryRecord[] {
+    const { stmts } = this.requireReady();
+    const rows = stmts.listWebhookDeadLetters.all(
+      sessionId,
+      limit,
+    ) as unknown as WebhookDeliveryRow[];
+    return rows.map(mapWebhookDeliveryRow);
+  }
 }
 
 function mapSessionRow(row: SessionRow): SessionRecord {
@@ -379,6 +529,24 @@ function mapWebhookRow(row: WebhookRow): WebhookConfig {
     secret: row.secret,
     events: JSON.parse(row.events_json) as string[],
     enabled: row.enabled === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapWebhookDeliveryRow(row: WebhookDeliveryRow): WebhookDeliveryRecord {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    eventId: row.event_id,
+    eventType: row.event_type,
+    payloadJson: row.payload_json,
+    url: row.url,
+    secret: row.secret,
+    status: row.status as WebhookDeliveryStatus,
+    attemptCount: row.attempt_count,
+    nextAttemptAt: row.next_attempt_at,
+    ...(row.last_error !== null ? { lastError: row.last_error } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

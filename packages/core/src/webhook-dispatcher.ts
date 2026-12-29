@@ -1,12 +1,22 @@
+import { randomUUID } from 'node:crypto';
 import {
   BoundedQueue,
   computeHmacSha256,
   safeHttpRequest,
   type Logger,
   type ProviderEvent,
+  type WebhookDeliveryRecord,
+  type WebhookEventEnvelope,
 } from '@featherwa/shared';
 import type { StorageAdapter } from '@featherwa/storage';
 import type { EventBus } from './event-bus.js';
+
+export type WebhookHttpDeliverFn = (
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs: number,
+) => Promise<{ statusCode: number }>;
 
 export interface WebhookDispatcherOptions {
   readonly storage: StorageAdapter;
@@ -15,27 +25,35 @@ export interface WebhookDispatcherOptions {
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
   readonly maxQueueSize?: number;
+  readonly maxPendingPerSession?: number;
   readonly maxRetryTimers?: number;
+  readonly httpDeliver?: WebhookHttpDeliverFn;
 }
 
-interface QueuedDelivery {
-  readonly event: ProviderEvent;
-  readonly url: string;
-  readonly secret: string;
-  readonly attempt: number;
-}
+const defaultHttpDeliver: WebhookHttpDeliverFn = async (url, headers, body, timeoutMs) => {
+  return safeHttpRequest(url, {
+    method: 'POST',
+    headers,
+    body,
+    timeoutMs,
+    maxResponseBytes: 4096,
+  });
+};
 
 /**
- * Bounded, asynchronous webhook dispatcher with HMAC-SHA256 signatures,
- * SSRF-safe pinned-DNS HTTP delivery, and exponential retry backoff.
+ * Durable, SQLite-backed webhook dispatcher with versioned event envelopes,
+ * HMAC-SHA256 signatures, replay-protection timestamps, bounded queues,
+ * exponential retry backoff, and dead-letter handling.
  */
 export class WebhookDispatcher {
   private readonly storage: StorageAdapter;
   private readonly logger: Logger;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
+  private readonly maxPendingPerSession: number;
   private readonly maxRetryTimers: number;
-  private readonly queue: BoundedQueue<QueuedDelivery>;
+  private readonly httpDeliver: WebhookHttpDeliverFn;
+  private readonly queue: BoundedQueue<WebhookDeliveryRecord>;
   private readonly retryTimers = new Set<NodeJS.Timeout>();
   private readonly unsubscribe: () => void;
   private processing = false;
@@ -46,8 +64,13 @@ export class WebhookDispatcher {
     this.logger = options.logger.child({ component: 'WebhookDispatcher' });
     this.timeoutMs = options.timeoutMs ?? 5_000;
     this.maxRetries = options.maxRetries ?? 3;
+    this.maxPendingPerSession = options.maxPendingPerSession ?? 1_000;
     this.maxRetryTimers = options.maxRetryTimers ?? 1_000;
-    this.queue = new BoundedQueue<QueuedDelivery>(options.maxQueueSize ?? 1_000, 'drop-oldest');
+    this.httpDeliver = options.httpDeliver ?? defaultHttpDeliver;
+    this.queue = new BoundedQueue<WebhookDeliveryRecord>(
+      options.maxQueueSize ?? 1_000,
+      'drop-oldest',
+    );
 
     this.unsubscribe = options.eventBus.subscribe('*', (event) => {
       this.enqueue(event);
@@ -70,6 +93,21 @@ export class WebhookDispatcher {
     };
   }
 
+  /**
+   * Recovers due pending webhook deliveries from SQLite after a process restart.
+   */
+  public recoverPending(limit = 100): number {
+    if (this.stopped) return 0;
+    const due = this.storage.getDueWebhookDeliveries(Date.now(), limit);
+    for (const record of due) {
+      this.queue.push(record);
+    }
+    if (due.length > 0) {
+      void this.drain();
+    }
+    return due.length;
+  }
+
   public stop(): void {
     this.stopped = true;
     this.unsubscribe();
@@ -90,19 +128,37 @@ export class WebhookDispatcher {
       return;
     }
 
-    const prevDropped = this.queue.droppedCount;
-    this.queue.push({
-      event,
+    const stats = this.storage.getWebhookStats(event.sessionId);
+    if (stats.pending >= this.maxPendingPerSession) {
+      this.logger.warn(
+        { sessionId: event.sessionId, pending: stats.pending },
+        'Per-session durable webhook queue full; dropping event',
+      );
+      return;
+    }
+
+    const eventId = randomUUID();
+    const envelope: WebhookEventEnvelope = {
+      id: eventId,
+      version: '1.0',
+      type: event.type,
+      sessionId: event.sessionId,
+      timestamp: event.timestamp,
+      data: event,
+    };
+
+    const record = this.storage.enqueueWebhookDelivery({
+      id: randomUUID(),
+      sessionId: event.sessionId,
+      eventId,
+      eventType: event.type,
+      payloadJson: JSON.stringify(envelope),
       url: webhook.url,
       secret: webhook.secret,
-      attempt: 0,
+      nextAttemptAt: Date.now(),
     });
-    if (this.queue.droppedCount > prevDropped) {
-      this.logger.warn(
-        { droppedCount: this.queue.droppedCount, sessionId: event.sessionId },
-        'Webhook queue full; dropped oldest event',
-      );
-    }
+
+    this.queue.push(record);
     void this.drain();
   }
 
@@ -122,48 +178,61 @@ export class WebhookDispatcher {
     }
   }
 
-  private async deliver(item: QueuedDelivery): Promise<void> {
+  private async deliver(item: WebhookDeliveryRecord): Promise<void> {
     const timestamp = String(Date.now());
-    const body = JSON.stringify(item.event);
-    const signature = computeHmacSha256(`${timestamp}.${body}`, item.secret);
+    const signature = computeHmacSha256(`${timestamp}.${item.payloadJson}`, item.secret);
 
     try {
-      const response = await safeHttpRequest(item.url, {
-        method: 'POST',
-        headers: {
+      const response = await this.httpDeliver(
+        item.url,
+        {
           'content-type': 'application/json',
-          'x-featherwa-signature-256': `sha256=${signature}`,
+          'x-featherwa-event-id': item.eventId,
+          'x-featherwa-event-version': '1.0',
+          'x-featherwa-event': item.eventType,
           'x-featherwa-timestamp': timestamp,
-          'x-featherwa-event': item.event.type,
+          'x-featherwa-signature-256': `sha256=${signature}`,
         },
-        body,
-        timeoutMs: this.timeoutMs,
-        maxResponseBytes: 4096,
-      });
+        item.payloadJson,
+        this.timeoutMs,
+      );
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw new Error(`Webhook HTTP ${response.statusCode}`);
       }
+      this.storage.markWebhookDelivered(item.id);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const nextAttemptCount = item.attemptCount + 1;
+
       if (
-        item.attempt < this.maxRetries &&
+        nextAttemptCount <= this.maxRetries &&
         !this.stopped &&
         this.retryTimers.size < this.maxRetryTimers
       ) {
-        const delayMs = Math.min(15_000, 500 * Math.pow(2, item.attempt));
+        const delayMs = Math.min(15_000, 500 * Math.pow(2, item.attemptCount));
+        const nextAttemptAt = Date.now() + delayMs;
+        this.storage.scheduleWebhookRetry(item.id, nextAttemptCount, nextAttemptAt, errMsg);
+
         const retryTimer = setTimeout(() => {
           this.retryTimers.delete(retryTimer);
           if (!this.stopped) {
-            this.queue.push({ ...item, attempt: item.attempt + 1 });
+            this.queue.push({
+              ...item,
+              attemptCount: nextAttemptCount,
+              nextAttemptAt,
+              lastError: errMsg,
+            });
             void this.drain();
           }
         }, delayMs);
         retryTimer.unref();
         this.retryTimers.add(retryTimer);
       } else {
+        this.storage.markWebhookDeadLetter(item.id, nextAttemptCount, errMsg);
         this.logger.warn(
-          { err, sessionId: item.event.sessionId, eventType: item.event.type },
-          'Webhook delivery failed after retries',
+          { err, sessionId: item.sessionId, eventType: item.eventType, eventId: item.eventId },
+          'Webhook moved to dead_letter after retries',
         );
       }
     }

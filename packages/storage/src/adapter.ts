@@ -1,4 +1,10 @@
-import type { SessionRecord, SessionStatus, WebhookConfig } from '@featherwa/shared';
+import type {
+  SessionRecord,
+  SessionStatus,
+  WebhookConfig,
+  WebhookDeliveryRecord,
+  WebhookDeliveryStats,
+} from '@featherwa/shared';
 
 export interface CreateSessionInput {
   readonly id: string;
@@ -24,6 +30,17 @@ export interface UpsertWebhookInput {
   readonly secret: string;
   readonly events: readonly string[];
   readonly enabled: boolean;
+}
+
+export interface EnqueueWebhookDeliveryInput {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly payloadJson: string;
+  readonly url: string;
+  readonly secret: string;
+  readonly nextAttemptAt: number;
 }
 
 /**
@@ -55,4 +72,17 @@ export interface StorageAdapter {
   upsertWebhook(input: UpsertWebhookInput): WebhookConfig;
   getWebhook(sessionId: string): WebhookConfig | undefined;
   deleteWebhook(sessionId: string): boolean;
+
+  enqueueWebhookDelivery(input: EnqueueWebhookDeliveryInput): WebhookDeliveryRecord;
+  getDueWebhookDeliveries(nowMs: number, limit: number): WebhookDeliveryRecord[];
+  markWebhookDelivered(id: string): void;
+  scheduleWebhookRetry(
+    id: string,
+    attemptCount: number,
+    nextAttemptAt: number,
+    lastError: string,
+  ): void;
+  markWebhookDeadLetter(id: string, attemptCount: number, lastError: string): void;
+  getWebhookStats(sessionId: string): WebhookDeliveryStats;
+  listWebhookDeadLetters(sessionId: string, limit?: number): WebhookDeliveryRecord[];
 }

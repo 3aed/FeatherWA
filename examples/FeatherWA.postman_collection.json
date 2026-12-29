@@ -1,0 +1,106 @@
+{
+  "info": {
+    "name": "FeatherWA v1 API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "FeatherWA browserless multi-session WhatsApp automation engine API"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:3000" },
+    { "key": "apiKey", "value": "replace-with-strong-api-key" },
+    { "key": "sessionId", "value": "demo-session" }
+  ],
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      { "key": "key", "value": "X-API-Key" },
+      { "key": "value", "value": "{{apiKey}}" }
+    ]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "request": { "method": "GET", "url": "{{baseUrl}}/health" }
+    },
+    {
+      "name": "Readiness",
+      "request": { "method": "GET", "url": "{{baseUrl}}/ready" }
+    },
+    {
+      "name": "Metrics (Prometheus)",
+      "request": { "method": "GET", "url": "{{baseUrl}}/metrics" }
+    },
+    {
+      "name": "OpenAPI 3.1 Spec",
+      "request": { "method": "GET", "url": "{{baseUrl}}/v1/openapi.json" }
+    },
+    {
+      "name": "Create Session",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/sessions",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"id\": \"{{sessionId}}\", \"label\": \"Demo\"}" }
+      }
+    },
+    {
+      "name": "List Sessions",
+      "request": { "method": "GET", "url": "{{baseUrl}}/v1/sessions" }
+    },
+    {
+      "name": "Connect Session",
+      "request": { "method": "POST", "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/connect" }
+    },
+    {
+      "name": "Get QR",
+      "request": { "method": "GET", "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/qr" }
+    },
+    {
+      "name": "Request Pairing Code",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/pair",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"phoneNumber\": \"15551234567\"}" }
+      }
+    },
+    {
+      "name": "Send Text Message",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/messages",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"type\": \"text\", \"to\": \"15551234567\", \"text\": \"Hello from FeatherWA\", \"idempotencyKey\": \"msg-001\"}"
+        }
+      }
+    },
+    {
+      "name": "Configure Webhook",
+      "request": {
+        "method": "PUT",
+        "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/webhook",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"url\": \"https://example.com/webhook\", \"secret\": \"replace-with-16-char-secret\", \"events\": [\"*\"], \"enabled\": true}"
+        }
+      }
+    },
+    {
+      "name": "Webhook Stats",
+      "request": { "method": "GET", "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/webhook/stats" }
+    },
+    {
+      "name": "Webhook Dead Letters",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/webhook/dead-letters"
+      }
+    },
+    {
+      "name": "Logout Session",
+      "request": { "method": "POST", "url": "{{baseUrl}}/v1/sessions/{{sessionId}}/logout" }
+    }
+  ]
+}

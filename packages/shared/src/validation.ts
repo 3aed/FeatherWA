@@ -84,6 +84,10 @@ export const envSchema = z.object({
   FEATHERWA_MAX_SESSIONS: z.coerce.number().int().min(1).max(10000).default(50),
   FEATHERWA_WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
   FEATHERWA_WEBHOOK_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
+  FEATHERWA_ENABLE_DOCS_UI: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;
@@ -122,6 +126,22 @@ export const sendMessageSchema = z.discriminatedUnion('type', [
     mediaUrl: z.string().url(),
     mimeType: z.string().min(3).max(100),
     fileName: z.string().min(1).max(255).optional(),
+    caption: z.string().max(1024).optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    type: z.literal('audio'),
+    to: recipientJidSchema,
+    mediaUrl: z.string().url(),
+    mimeType: z.string().min(3).max(100),
+    ptt: z.boolean().optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    type: z.literal('video'),
+    to: recipientJidSchema,
+    mediaUrl: z.string().url(),
+    mimeType: z.string().min(3).max(100),
     caption: z.string().max(1024).optional(),
     idempotencyKey: z.string().min(1).max(128).optional(),
   }),

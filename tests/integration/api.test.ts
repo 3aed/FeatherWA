@@ -164,6 +164,16 @@ describe('API & SessionManager integration (simulated provider)', () => {
     const metricsText = await metrics.text();
     expect(metricsText).toContain('featherwa_process_rss_bytes');
     expect(metricsText).toContain('featherwa_sessions_active');
+
+    const openapi = await app.request('/v1/openapi.json');
+    expect(openapi.status).toBe(200);
+    const spec = (await openapi.json()) as { openapi: string; paths: Record<string, unknown> };
+    expect(spec.openapi).toBe('3.1.0');
+    expect(spec.paths['/v1/sessions/{id}/messages']).toBeDefined();
+
+    // Docs UI disabled by default
+    const docsDisabled = await app.request('/docs');
+    expect(docsDisabled.status).toBe(404);
   });
 
   it('enforces API key authentication and session ownership', async () => {
@@ -361,6 +371,30 @@ describe('API & SessionManager integration (simulated provider)', () => {
       }),
     });
     expect(badRecipient.status).toBe(400);
+
+    // Webhook stats and dead-letters endpoints enforce ownership
+    const statsRes = await app.request('/v1/sessions/wa-p1/webhook/stats', {
+      headers: { 'x-api-key': 'key-tenant-1' },
+    });
+    expect(statsRes.status).toBe(200);
+    const dlqForbidden = await app.request('/v1/sessions/wa-p1/webhook/dead-letters', {
+      headers: { 'x-api-key': 'key-tenant-2' },
+    });
+    expect(dlqForbidden.status).toBe(403);
+
+    // Audio message schema validation
+    const audioSend = await app.request('/v1/sessions/wa-p1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'key-tenant-1' },
+      body: JSON.stringify({
+        type: 'audio',
+        to: '1234567890',
+        mediaUrl: 'https://93.184.216.34/sample.ogg',
+        mimeType: 'audio/ogg; codecs=opus',
+        ptt: true,
+      }),
+    });
+    expect(audioSend.status).toBe(202);
 
     // Logout transitions to logged_out
     const logoutRes = await app.request('/v1/sessions/wa-p1/logout', {

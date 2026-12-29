@@ -297,12 +297,26 @@ export class BaileysProvider implements WhatsAppProvider {
         mimetype: message.mimeType,
         ...(message.caption !== undefined ? { caption: message.caption } : {}),
       });
-    } else {
+    } else if (message.type === 'document') {
       const mediaBuffer = await safeFetchMediaBytes(message.mediaUrl);
       result = await sock.sendMessage(message.to, {
         document: mediaBuffer,
         mimetype: message.mimeType,
         fileName: message.fileName ?? 'document',
+        ...(message.caption !== undefined ? { caption: message.caption } : {}),
+      });
+    } else if (message.type === 'audio') {
+      const mediaBuffer = await safeFetchMediaBytes(message.mediaUrl);
+      result = await sock.sendMessage(message.to, {
+        audio: mediaBuffer,
+        mimetype: message.mimeType,
+        ptt: message.ptt ?? false,
+      });
+    } else {
+      const mediaBuffer = await safeFetchMediaBytes(message.mediaUrl);
+      result = await sock.sendMessage(message.to, {
+        video: mediaBuffer,
+        mimetype: message.mimeType,
         ...(message.caption !== undefined ? { caption: message.caption } : {}),
       });
     }

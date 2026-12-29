@@ -1,0 +1,38 @@
+services:
+  featherwa:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: featherwa
+    restart: unless-stopped
+    ports:
+      - '3000:3000'
+    environment:
+      NODE_ENV: production
+      HOST: '0.0.0.0'
+      PORT: '3000'
+      LOG_LEVEL: info
+      FEATHERWA_DB_PATH: /app/data/featherwa.db
+      FEATHERWA_ENCRYPTION_KEY: ${FEATHERWA_ENCRYPTION_KEY:?Set a 64-char hex or base64 32-byte key}
+      FEATHERWA_API_KEYS: ${FEATHERWA_API_KEYS:?Set ownerId:apiKey pairs}
+      FEATHERWA_MAX_SESSIONS: '50'
+      FEATHERWA_WEBHOOK_TIMEOUT_MS: '5000'
+      FEATHERWA_WEBHOOK_MAX_RETRIES: '3'
+      FEATHERWA_ENABLE_DOCS_UI: 'false'
+    volumes:
+      - featherwa_data:/app/data
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  featherwa_data:

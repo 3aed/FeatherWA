@@ -2,6 +2,17 @@
 
 All notable changes to FeatherWA are documented in this file.
 
+## [0.3.0] - 2026-12-29 (Phase 3 — Developer API & Webhooks)
+
+### Added
+
+- Audio (`ptt` optional) and video messaging schemas and `BaileysProvider` dispatch using bounded SSRF-safe media downloads.
+- OpenAPI 3.1.0 specification at `GET /v1/openapi.json` and optional Swagger UI at `GET /docs` (`FEATHERWA_ENABLE_DOCS_UI=true`).
+- Durable SQLite-backed `webhook_deliveries` queue (Migration v2) with versioned event envelopes (`version: "1.0"`), unique `eventId`, exponential retry backoff, restart recovery (`recoverPending()`), and `dead_letter` handling.
+- `verifyWebhookSignature` with timestamp replay-protection window in `@featherwa/shared`.
+- Owner-scoped `GET /v1/sessions/:id/webhook/stats` and `GET /v1/sessions/:id/webhook/dead-letters`.
+- Developer experience assets: `docker-compose.yml`, `docs/API.md`, `examples/javascript-webhook.mjs`, `examples/python-client.py`, and `examples/FeatherWA.postman_collection.json`.
+
 ## [0.2.0] - 2026-12-29 (Phase 2 — Multi-Session Engine & Performance Optimization)
 
 ### Added
