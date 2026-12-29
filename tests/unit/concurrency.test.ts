@@ -168,4 +168,47 @@ describe('Session concurrency and lifecycle regression', () => {
     expect(sessionManager.getSession('s-disc', 'o1').status).toBe('disconnected');
     expect(sessionManager.getSession('s-out', 'o1').status).toBe('logged_out');
   });
+
+  it('invalidates expired QR and triggers controlled single reconnect without duplicate sockets', async () => {
+    const logger = createLogger({ level: 'silent' });
+    storage = new SqliteStorageAdapter(':memory:');
+    storage.init();
+
+    const eventBus = new EventBus(logger);
+    const lifecycle = new ConnectionLifecycleManager(logger);
+    const provider = new DeferredConnectProvider();
+
+    sessionManager = new SessionManager({
+      storage,
+      provider,
+      lifecycle,
+      eventBus,
+      logger,
+      maxSessions: 5,
+    });
+
+    sessionManager.createSession('s-qr-exp', 'o1');
+    const c = sessionManager.connectSession('s-qr-exp', 'o1');
+    provider.releaseConnect?.();
+    await c;
+
+    // Emit an already-expired QR
+    provider.emit({
+      type: 'session.qr',
+      sessionId: 's-qr-exp',
+      qr: 'old-expired-qr',
+      expiresAt: Date.now() - 1_000,
+      timestamp: Date.now(),
+    });
+    expect(sessionManager.getSession('s-qr-exp', 'o1').status).toBe('awaiting_qr');
+
+    // Calling getSessionQr invalidates expired QR and triggers 1 controlled reconnect
+    expect(sessionManager.getSessionQr('s-qr-exp', 'o1')).toBeUndefined();
+    // Second immediate call within cooldown must NOT trigger another reconnect
+    expect(sessionManager.getSessionQr('s-qr-exp', 'o1')).toBeUndefined();
+
+    await new Promise((r) => setTimeout(r, 10));
+    provider.releaseConnect?.();
+    expect(provider.connectCalls).toBe(2);
+  });
 });

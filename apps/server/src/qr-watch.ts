@@ -14,6 +14,7 @@ export interface WatchQrOptions {
   readonly writeLine: (line: string) => void;
   readonly pollIntervalMs?: number;
   readonly maxWaitMs?: number;
+  readonly maxNullPolls?: number;
   readonly signal?: AbortSignal;
 }
 
@@ -33,11 +34,13 @@ export function renderQrAscii(qr: string): Promise<string> {
 export async function watchSessionQr(options: WatchQrOptions): Promise<SessionStatus | 'timeout'> {
   const renderQr = options.renderQr ?? renderQrAscii;
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
-  const maxWaitMs = options.maxWaitMs ?? 120_000;
+  const maxWaitMs = options.maxWaitMs ?? 90_000;
+  const maxNullPolls = options.maxNullPolls ?? 15;
   const deadline = Date.now() + maxWaitMs;
 
   let lastQr: string | null = null;
   let lastExpiresAt = 0;
+  let consecutiveNullPolls = 0;
 
   while (Date.now() < deadline) {
     if (options.signal?.aborted === true) {
@@ -56,6 +59,7 @@ export async function watchSessionQr(options: WatchQrOptions): Promise<SessionSt
 
     const qrData = await options.fetchQr(options.sessionId);
     if (qrData !== null) {
+      consecutiveNullPolls = 0;
       const remainingSec = Math.max(0, Math.ceil((qrData.expiresAt - Date.now()) / 1000));
       if (qrData.qr !== lastQr) {
         const isRefresh = lastQr !== null;
@@ -73,11 +77,22 @@ export async function watchSessionQr(options: WatchQrOptions): Promise<SessionSt
       } else {
         options.writeLine(`QR remaining: ${remainingSec}s`);
       }
-    } else if (lastQr !== null) {
-      options.writeLine('QR expired; waiting for next QR...');
-      lastQr = null;
     } else {
-      options.writeLine(`Waiting for QR (current status: ${status})...`);
+      consecutiveNullPolls += 1;
+      if (lastQr !== null) {
+        options.writeLine('QR expired; waiting for next QR...');
+        lastQr = null;
+      } else {
+        options.writeLine(
+          `Waiting for QR (current status: ${status}, attempt ${consecutiveNullPolls}/${maxNullPolls})...`,
+        );
+      }
+      if (consecutiveNullPolls >= maxNullPolls) {
+        options.writeLine(
+          `No QR became available after ${maxNullPolls} attempts. Stopping QR watch.`,
+        );
+        return 'timeout';
+      }
     }
 
     await sleep(pollIntervalMs, options.signal);

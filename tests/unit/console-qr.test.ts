@@ -44,4 +44,20 @@ describe('Local test console QR rendering & watch', () => {
     expect(output).toContain('expires in');
     expect(output).toContain('is connected! Stopping QR display.');
   });
+
+  it('stops cleanly after maxNullPolls when no QR becomes available', async () => {
+    const lines: string[] = [];
+    const result = await watchSessionQr({
+      sessionId: 's-timeout',
+      fetchStatus: () => Promise.resolve('awaiting_qr'),
+      fetchQr: () => Promise.resolve(null),
+      writeLine: (line) => lines.push(line),
+      pollIntervalMs: 5,
+      maxWaitMs: 5_000,
+      maxNullPolls: 3,
+    });
+
+    expect(result).toBe('timeout');
+    expect(lines.join('\n')).toContain('No QR became available after 3 attempts');
+  });
 });

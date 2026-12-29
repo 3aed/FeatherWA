@@ -40,6 +40,7 @@ export class SessionManager implements SessionCountProvider {
   private readonly maxSessions: number;
   private readonly unsubscribeProvider: () => void;
   private readonly qrCache: BoundedLruCache<string, QrCodeSnapshot>;
+  private readonly lastQrRefreshAt = new Map<string, number>();
 
   constructor(options: SessionManagerOptions) {
     this.storage = options.storage;
@@ -162,13 +163,47 @@ export class SessionManager implements SessionCountProvider {
   }
 
   public getSessionQr(id: string, ownerId: string): QrCodeSnapshot | undefined {
-    this.requireOwnedSession(id, ownerId);
+    const record = this.requireOwnedSession(id, ownerId);
     const snapshot = this.qrCache.get(id);
     if (snapshot !== undefined && Date.now() >= snapshot.expiresAt) {
       this.qrCache.delete(id);
-      return undefined;
+    } else if (snapshot !== undefined) {
+      return snapshot;
     }
-    return snapshot;
+
+    // Controlled reconnect if session is stuck in awaiting_qr with an expired/missing QR
+    if (record.status === 'awaiting_qr' && !this.provider.isConnected(id)) {
+      const lastRefresh = this.lastQrRefreshAt.get(id) ?? 0;
+      if (Date.now() - lastRefresh >= 10_000) {
+        this.lastQrRefreshAt.set(id, Date.now());
+        void this.reconnectForFreshQr(id);
+      }
+    }
+    return undefined;
+  }
+
+  private async reconnectForFreshQr(sessionId: string): Promise<void> {
+    if (!this.lifecycle.tryAcquireLock(sessionId)) {
+      return;
+    }
+    try {
+      const current = this.storage.getSession(sessionId);
+      if (
+        current === undefined ||
+        current.status !== 'awaiting_qr' ||
+        this.provider.isConnected(sessionId)
+      ) {
+        return;
+      }
+      this.logger.info({ sessionId }, 'Refreshing expired QR via controlled reconnect');
+      await this.provider.disconnect(sessionId);
+      this.transitionStatus(current, 'connecting', { lastError: null });
+      await this.provider.connect(sessionId);
+    } catch (err) {
+      this.logger.warn({ err, sessionId }, 'Controlled QR refresh failed');
+    } finally {
+      this.lifecycle.releaseLock(sessionId);
+    }
   }
 
   public async requestPairingCode(
@@ -251,6 +286,7 @@ export class SessionManager implements SessionCountProvider {
   public async shutdown(): Promise<void> {
     this.unsubscribeProvider();
     this.qrCache.clear();
+    this.lastQrRefreshAt.clear();
     this.lifecycle.dispose();
     await this.provider.dispose();
   }
