@@ -3,7 +3,7 @@ export function getOpenApiSpec(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'FeatherWA API',
-      version: '0.3.0',
+      version: '0.1.0-beta.1',
       description:
         'Lightweight, browserless, multi-session WhatsApp automation engine built on Baileys.',
       license: {

@@ -7,6 +7,11 @@ on:
         description: 'Release tag (e.g. v0.1.0-beta.1)'
         required: true
         default: 'v0.1.0-beta.1'
+      qualification_approved:
+        description: 'Confirm 24h soak test and multi-account live qualification are complete'
+        type: boolean
+        required: true
+        default: false
       publish_npm:
         description: 'Publish @featherwa/shared, @featherwa/sdk, @featherwa/mcp to npm'
         type: boolean
@@ -31,6 +36,21 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
+      - name: Enforce explicit qualification approval
+        run: |
+          if [ "${{ inputs.qualification_approved }}" != "true" ]; then
+            echo "Release blocked: qualification_approved must be true."
+            exit 1
+          fi
+
+      - name: Validate release tag format
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Invalid SemVer release tag: $TAG"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
@@ -39,6 +59,34 @@ jobs:
         with:
           node-version: 24
           cache: 'pnpm'
+
+      - name: Verify workspace package versions match release tag
+        run: |
+          EXPECTED="${{ inputs.release_tag }}"
+          EXPECTED="${EXPECTED#v}"
+          node -e '
+            const fs = require("node:fs");
+            const expected = process.argv[1];
+            const files = [
+              "package.json",
+              "packages/shared/package.json",
+              "packages/storage/package.json",
+              "packages/core/package.json",
+              "packages/api/package.json",
+              "packages/sdk/package.json",
+              "packages/mcp/package.json",
+              "apps/server/package.json",
+              "apps/dashboard/package.json"
+            ];
+            for (const f of files) {
+              const v = JSON.parse(fs.readFileSync(f, "utf8")).version;
+              if (v !== expected) {
+                console.error(`Version mismatch in ${f}: expected ${expected}, got ${v}`);
+                process.exit(1);
+              }
+            }
+          ' "$EXPECTED"
+
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
@@ -47,6 +95,20 @@ jobs:
       - run: PYTHONPATH=sdks/python python3 -m unittest discover -s sdks/python/tests -v
       - run: pnpm build
       - run: pnpm audit --prod
+
+      - name: Verify npm tarballs
+        run: |
+          mkdir -p /tmp/fw-tarballs
+          pnpm --filter @featherwa/shared pack --pack-destination /tmp/fw-tarballs
+          pnpm --filter @featherwa/sdk pack --pack-destination /tmp/fw-tarballs
+          pnpm --filter @featherwa/mcp pack --pack-destination /tmp/fw-tarballs
+          ls -lh /tmp/fw-tarballs
+
+      - name: Verify Python wheel and sdist
+        run: |
+          python3 -m pip install --upgrade build twine
+          python3 -m build sdks/python
+          twine check sdks/python/dist/*
 
   publish-npm:
     needs: verify

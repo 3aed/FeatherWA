@@ -93,7 +93,7 @@ export class FeatherWaMcpHandler {
         result: {
           protocolVersion: '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'featherwa-mcp', version: '0.5.0' },
+          serverInfo: { name: 'featherwa-mcp', version: '0.1.0-beta.1' },
         },
       };
     }

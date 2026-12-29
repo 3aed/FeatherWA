@@ -1,8 +1,8 @@
 /* eslint-disable no-console */
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   createLogger,
   type MessageReceipt,
@@ -79,7 +79,7 @@ class SoakSimulatedProvider implements WhatsAppProvider {
   }
 }
 
-function parseArg(flag: string, fallback: number): number {
+function parseNumArg(flag: string, fallback: number): number {
   const idx = process.argv.indexOf(flag);
   if (idx !== -1 && process.argv[idx + 1] !== undefined) {
     const n = Number(process.argv[idx + 1]);
@@ -88,12 +88,25 @@ function parseArg(flag: string, fallback: number): number {
   return fallback;
 }
 
+function parseStrArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && process.argv[idx + 1] !== undefined) {
+    return process.argv[idx + 1];
+  }
+  return undefined;
+}
+
 async function main(): Promise<void> {
   // Default: 24 hours (86_400_000 ms), 60s sample interval, 10 simulated sessions
-  const durationMs = parseArg('--duration-ms', 86_400_000);
-  const intervalMs = parseArg('--interval-ms', 60_000);
-  const sessions = parseArg('--sessions', 10);
+  const durationMs = parseNumArg('--duration-ms', 86_400_000);
+  const intervalMs = parseNumArg('--interval-ms', 60_000);
+  const sessions = parseNumArg('--sessions', 10);
+  const outPath = parseStrArg('--out');
   const storageMode = process.argv.includes('--file') ? 'file' : 'memory';
+
+  if (outPath !== undefined) {
+    mkdirSync(dirname(outPath), { recursive: true });
+  }
 
   const tempDir = storageMode === 'file' ? mkdtempSync(join(tmpdir(), 'featherwa-soak-')) : null;
   const dbPath = tempDir !== null ? join(tempDir, 'soak.db') : ':memory:';
@@ -130,28 +143,44 @@ async function main(): Promise<void> {
     await sessionManager.connectSession(id, 'soak-owner');
   }
 
-  const deadline = Date.now() + durationMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + durationMs;
   let tick = 0;
+  let failures = 0;
 
   while (Date.now() < deadline) {
     tick += 1;
     const sid = `soak-${(tick % sessions) + 1}`;
-    await messageService.sendMessage(sid, 'soak-owner', {
-      type: 'text',
-      to: '15551234567',
-      text: `soak-${tick}`,
-    });
+    try {
+      await messageService.sendMessage(sid, 'soak-owner', {
+        type: 'text',
+        to: '15551234567',
+        text: `soak-${tick}`,
+      });
+    } catch {
+      failures += 1;
+    }
 
     const snap = monitor.snapshot();
-    console.log(
-      JSON.stringify({
-        tick,
-        rssMb: Math.round((snap.rssBytes / (1024 * 1024)) * 100) / 100,
-        heapUsedMb: Math.round((snap.heapUsedBytes / (1024 * 1024)) * 100) / 100,
-        lagMs: snap.eventLoopLagMs,
-        connected: snap.connectedSessions,
-      }),
-    );
+    const toMb = (b: number): number => Math.round((b / (1024 * 1024)) * 100) / 100;
+    const line = JSON.stringify({
+      timestamp: new Date().toISOString(),
+      elapsedSec: Math.round((Date.now() - startedAt) / 1000),
+      tick,
+      rssMb: toMb(snap.rssBytes),
+      heapUsedMb: toMb(snap.heapUsedBytes),
+      heapTotalMb: toMb(snap.heapTotalBytes),
+      externalMb: toMb(snap.externalBytes),
+      cpuUserMicros: snap.cpuUserMicros,
+      cpuSystemMicros: snap.cpuSystemMicros,
+      lagMs: snap.eventLoopLagMs,
+      connected: snap.connectedSessions,
+      failures,
+    });
+    console.log(line);
+    if (outPath !== undefined) {
+      appendFileSync(outPath, `${line}\n`, 'utf8');
+    }
 
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
