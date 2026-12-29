@@ -32,6 +32,7 @@ COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/packages/shared/node_modules ./packages/shared/node_modules
 COPY --from=builder /app/packages/storage/package.json ./packages/storage/
 COPY --from=builder /app/packages/storage/dist ./packages/storage/dist
+COPY --from=builder /app/packages/storage/node_modules ./packages/storage/node_modules
 COPY --from=builder /app/packages/core/package.json ./packages/core/
 COPY --from=builder /app/packages/core/dist ./packages/core/dist
 COPY --from=builder /app/packages/core/node_modules ./packages/core/node_modules
