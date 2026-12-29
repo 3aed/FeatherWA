@@ -127,4 +127,45 @@ describe('Session concurrency and lifecycle regression', () => {
     });
     expect(sessionManager.getSession('s-conc', 'owner-1').status).toBe('disconnected');
   });
+
+  it('emits single session.status event and safely recovers only active persisted sessions', async () => {
+    const logger = createLogger({ level: 'silent' });
+    storage = new SqliteStorageAdapter(':memory:');
+    storage.init();
+
+    const eventBus = new EventBus(logger);
+    const lifecycle = new ConnectionLifecycleManager(logger);
+    const provider = new DeferredConnectProvider();
+
+    const statusEvents: string[] = [];
+    eventBus.subscribe('session.status', (ev) => {
+      if (ev.type === 'session.status') {
+        statusEvents.push(`${ev.sessionId}:${ev.status}`);
+      }
+    });
+
+    sessionManager = new SessionManager({
+      storage,
+      provider,
+      lifecycle,
+      eventBus,
+      logger,
+      maxSessions: 10,
+    });
+
+    storage.createSession({ id: 's-active', ownerId: 'o1', status: 'connected' });
+    storage.createSession({ id: 's-disc', ownerId: 'o1', status: 'disconnected' });
+    storage.createSession({ id: 's-out', ownerId: 'o1', status: 'logged_out' });
+
+    const recoveryPromise = sessionManager.recoverPersistedSessions();
+    // Wait a microtask for connect() to be called on s-active
+    await Promise.resolve();
+    provider.releaseConnect?.();
+    await recoveryPromise;
+
+    expect(provider.connectCalls).toBe(1);
+    expect(statusEvents).toEqual(['s-active:reconnecting', 's-active:connecting']);
+    expect(sessionManager.getSession('s-disc', 'o1').status).toBe('disconnected');
+    expect(sessionManager.getSession('s-out', 'o1').status).toBe('logged_out');
+  });
 });

@@ -54,6 +54,8 @@ function main(): void {
   const resourceMonitor = new ResourceMonitor(sessionManager);
   resourceMonitor.start();
 
+  void sessionManager.recoverPersistedSessions();
+
   const app = createApp({
     storage,
     sessionManager,

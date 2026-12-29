@@ -6,6 +6,7 @@ export class BoundedQueue<T> {
   private readonly items: T[] = [];
   private readonly capacity: number;
   private readonly dropPolicy: 'drop-oldest' | 'reject';
+  private _droppedCount = 0;
 
   constructor(capacity: number, dropPolicy: 'drop-oldest' | 'reject' = 'drop-oldest') {
     if (capacity <= 0 || !Number.isInteger(capacity)) {
@@ -23,12 +24,18 @@ export class BoundedQueue<T> {
     return this.capacity;
   }
 
+  public get droppedCount(): number {
+    return this._droppedCount;
+  }
+
   public push(item: T): boolean {
     if (this.items.length >= this.capacity) {
       if (this.dropPolicy === 'reject') {
+        this._droppedCount += 1;
         return false;
       }
       this.items.shift();
+      this._droppedCount += 1;
     }
     this.items.push(item);
     return true;

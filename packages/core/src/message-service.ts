@@ -1,5 +1,6 @@
 import {
   InvalidStateTransitionError,
+  RateLimitError,
   sendMessageSchema,
   ValidationError,
   type Logger,
@@ -15,23 +16,27 @@ export interface MessageServiceOptions {
   readonly provider: WhatsAppProvider;
   readonly eventBus: EventBus;
   readonly logger: Logger;
+  readonly maxConcurrentPerSession?: number;
 }
 
 /**
- * Validates outbound messages, enforces session ownership and connected state,
- * and delegates delivery to the configured WhatsAppProvider.
+ * Validates outbound messages, enforces session ownership, connected state,
+ * and bounded per-session concurrency before delegating to WhatsAppProvider.
  */
 export class MessageService {
   private readonly sessionManager: SessionManager;
   private readonly provider: WhatsAppProvider;
   private readonly eventBus: EventBus;
   private readonly logger: Logger;
+  private readonly maxConcurrentPerSession: number;
+  private readonly inFlightBySession = new Map<string, number>();
 
   constructor(options: MessageServiceOptions) {
     this.sessionManager = options.sessionManager;
     this.provider = options.provider;
     this.eventBus = options.eventBus;
     this.logger = options.logger.child({ component: 'MessageService' });
+    this.maxConcurrentPerSession = options.maxConcurrentPerSession ?? 5;
   }
 
   public async sendMessage(
@@ -51,17 +56,34 @@ export class MessageService {
       throw new InvalidStateTransitionError(sessionId, session.status, 'connected');
     }
 
-    const message: OutboundMessage = parsed.data;
-    const receipt = await this.provider.sendMessage(sessionId, message);
+    const active = this.inFlightBySession.get(sessionId) ?? 0;
+    if (active >= this.maxConcurrentPerSession) {
+      throw new RateLimitError(
+        `Session "${sessionId}" exceeded max concurrent outbound operations (${this.maxConcurrentPerSession})`,
+      );
+    }
 
-    this.logger.debug({ sessionId, messageId: receipt.messageId }, 'Message dispatched');
-    this.eventBus.emit({
-      type: 'message.sent',
-      sessionId,
-      receipt,
-      timestamp: Date.now(),
-    });
+    this.inFlightBySession.set(sessionId, active + 1);
+    try {
+      const message: OutboundMessage = parsed.data;
+      const receipt = await this.provider.sendMessage(sessionId, message);
 
-    return receipt;
+      this.logger.debug({ sessionId, messageId: receipt.messageId }, 'Message dispatched');
+      this.eventBus.emit({
+        type: 'message.sent',
+        sessionId,
+        receipt,
+        timestamp: Date.now(),
+      });
+
+      return receipt;
+    } finally {
+      const remaining = (this.inFlightBySession.get(sessionId) ?? 1) - 1;
+      if (remaining <= 0) {
+        this.inFlightBySession.delete(sessionId);
+      } else {
+        this.inFlightBySession.set(sessionId, remaining);
+      }
+    }
   }
 }

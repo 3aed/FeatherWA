@@ -27,13 +27,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Lint
+      - name: Lint (clean checkout before build)
         run: pnpm lint
 
       - name: Format check
         run: pnpm format:check
 
-      - name: Typecheck
+      - name: Typecheck (clean checkout before build)
         run: pnpm typecheck
 
       - name: Test
@@ -41,3 +41,36 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  docker:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t featherwa:ci .
+
+      - name: Smoke test container
+        run: |
+          docker run -d --name featherwa-smoke \
+            -p 3000:3000 \
+            -e FEATHERWA_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            -e FEATHERWA_API_KEYS=ci-tenant:ci-secret-key \
+            featherwa:ci
+          trap 'docker logs featherwa-smoke || true; docker rm -f featherwa-smoke || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:3000/health && curl -sf http://127.0.0.1:3000/ready; then
+              echo "Container healthy"
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:3000/health
+          curl -sf http://127.0.0.1:3000/ready
+          curl -sf -X POST http://127.0.0.1:3000/v1/sessions \
+            -H "content-type: application/json" \
+            -H "x-api-key: ci-secret-key" \
+            -d '{"id":"ci-smoke-session"}'
+          curl -sf http://127.0.0.1:3000/v1/sessions \
+            -H "x-api-key: ci-secret-key" | grep -q "ci-smoke-session"

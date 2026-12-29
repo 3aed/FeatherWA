@@ -78,12 +78,17 @@ export class SessionManager implements SessionCountProvider {
 
   public async connectSession(id: string, ownerId: string): Promise<SessionPublicInfo> {
     const record = this.requireOwnedSession(id, ownerId);
+    if (record.status === 'connected' && this.provider.isConnected(id)) {
+      return toPublicInfo(record);
+    }
     if (!this.lifecycle.tryAcquireLock(id)) {
       throw new ConcurrencyError(`Session "${id}" has an operation in progress`);
     }
 
     try {
-      this.transitionStatus(record, 'connecting');
+      if (record.status !== 'connecting') {
+        this.transitionStatus(record, 'connecting');
+      }
       await this.provider.connect(id);
       const updated = this.requireOwnedSession(id, ownerId);
       return toPublicInfo(updated);
@@ -101,6 +106,11 @@ export class SessionManager implements SessionCountProvider {
 
   public async disconnectSession(id: string, ownerId: string): Promise<SessionPublicInfo> {
     const record = this.requireOwnedSession(id, ownerId);
+    if (record.status === 'disconnected' || record.status === 'logged_out') {
+      this.lifecycle.resetAttempts(id);
+      await this.provider.disconnect(id);
+      return toPublicInfo(record);
+    }
     if (!this.lifecycle.tryAcquireLock(id)) {
       throw new ConcurrencyError(`Session "${id}" has an operation in progress`);
     }
@@ -108,13 +118,38 @@ export class SessionManager implements SessionCountProvider {
     try {
       this.lifecycle.resetAttempts(id);
       await this.provider.disconnect(id);
-      if (record.status !== 'disconnected') {
-        this.transitionStatus(record, 'disconnected', { lastError: null });
-      }
+      this.transitionStatus(record, 'disconnected', { lastError: null });
       const updated = this.requireOwnedSession(id, ownerId);
       return toPublicInfo(updated);
     } finally {
       this.lifecycle.releaseLock(id);
+    }
+  }
+
+  /**
+   * Safely recovers sessions that were active prior to process restart.
+   * Never restores explicitly disconnected, logged_out, created, or failed sessions.
+   */
+  public async recoverPersistedSessions(): Promise<void> {
+    const all = this.storage.listSessions();
+    for (const session of all) {
+      if (
+        session.status !== 'connected' &&
+        session.status !== 'connecting' &&
+        session.status !== 'reconnecting'
+      ) {
+        continue;
+      }
+      try {
+        if (session.status === 'connected') {
+          this.transitionStatus(session, 'reconnecting', {
+            lastError: 'Recovering session after restart',
+          });
+        }
+        await this.connectSession(session.id, session.ownerId);
+      } catch (err) {
+        this.logger.warn({ err, sessionId: session.id }, 'Failed to recover persisted session');
+      }
     }
   }
 
@@ -220,7 +255,6 @@ export class SessionManager implements SessionCountProvider {
           ...(event.reason !== undefined ? { lastError: event.reason } : {}),
         });
       }
-      this.eventBus.emit(event);
       return;
     }
 

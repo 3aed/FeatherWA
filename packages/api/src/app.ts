@@ -249,15 +249,35 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
 }
 
 async function parseJsonBody(req: Request, maxBodyBytes: number): Promise<unknown> {
-  let text: string;
+  if (req.body === null) {
+    throw new ValidationError('Request body must be valid JSON');
+  }
+
+  const reader = req.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
   try {
-    text = await req.text();
-  } catch {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value !== undefined) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBodyBytes) {
+          await reader.cancel().catch(() => {});
+          throw new FeatherWAError('Request body exceeds size limit', 'PAYLOAD_TOO_LARGE', 413);
+        }
+        chunks.push(value);
+      }
+    }
+  } catch (err) {
+    if (err instanceof FeatherWAError) {
+      throw err;
+    }
     throw new ValidationError('Failed to read request body');
   }
-  if (Buffer.byteLength(text, 'utf8') > maxBodyBytes) {
-    throw new FeatherWAError('Request body exceeds size limit', 'PAYLOAD_TOO_LARGE', 413);
-  }
+
+  const text = Buffer.concat(chunks, totalBytes).toString('utf8');
   try {
     return JSON.parse(text) as unknown;
   } catch {

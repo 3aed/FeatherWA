@@ -12,6 +12,7 @@ import makeWASocket, {
 } from 'baileys';
 import {
   ProviderError,
+  safeFetchMediaBytes,
   type InboundMessage,
   type Logger,
   type MessageReceipt,
@@ -40,6 +41,7 @@ export class BaileysProvider implements WhatsAppProvider {
   private readonly logger: Logger;
   private readonly connectTimeoutMs: number;
   private readonly sockets = new Map<string, WASocket>();
+  private readonly connectedSessions = new Set<string>();
   private readonly handlers = new Set<ProviderEventHandler>();
 
   constructor(options: BaileysProviderOptions) {
@@ -56,7 +58,7 @@ export class BaileysProvider implements WhatsAppProvider {
   }
 
   public isConnected(sessionId: string): boolean {
-    return this.sockets.has(sessionId);
+    return this.connectedSessions.has(sessionId);
   }
 
   public async connect(sessionId: string): Promise<void> {
@@ -106,6 +108,7 @@ export class BaileysProvider implements WhatsAppProvider {
       }
 
       if (connection === 'open') {
+        this.connectedSessions.add(sessionId);
         this.emit({
           type: 'session.status',
           sessionId,
@@ -219,14 +222,16 @@ export class BaileysProvider implements WhatsAppProvider {
     if (message.type === 'text') {
       result = await sock.sendMessage(message.to, { text: message.text });
     } else if (message.type === 'image') {
+      const mediaBuffer = await safeFetchMediaBytes(message.mediaUrl);
       result = await sock.sendMessage(message.to, {
-        image: { url: message.mediaUrl },
+        image: mediaBuffer,
         mimetype: message.mimeType,
         ...(message.caption !== undefined ? { caption: message.caption } : {}),
       });
     } else {
+      const mediaBuffer = await safeFetchMediaBytes(message.mediaUrl);
       result = await sock.sendMessage(message.to, {
-        document: { url: message.mediaUrl },
+        document: mediaBuffer,
         mimetype: message.mimeType,
         fileName: message.fileName ?? 'document',
         ...(message.caption !== undefined ? { caption: message.caption } : {}),
@@ -250,6 +255,7 @@ export class BaileysProvider implements WhatsAppProvider {
   }
 
   private cleanupSocket(sessionId: string, sock: WASocket): void {
+    this.connectedSessions.delete(sessionId);
     this.sockets.delete(sessionId);
     try {
       sock.ev.removeAllListeners('creds.update');

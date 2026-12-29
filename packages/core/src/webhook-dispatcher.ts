@@ -1,7 +1,7 @@
 import {
-  assertSafeWebhookUrl,
   BoundedQueue,
   computeHmacSha256,
+  safeHttpRequest,
   type Logger,
   type ProviderEvent,
 } from '@featherwa/shared';
@@ -15,6 +15,7 @@ export interface WebhookDispatcherOptions {
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
   readonly maxQueueSize?: number;
+  readonly maxRetryTimers?: number;
 }
 
 interface QueuedDelivery {
@@ -25,14 +26,15 @@ interface QueuedDelivery {
 }
 
 /**
- * Bounded, asynchronous webhook dispatcher with HMAC-SHA256 signatures
- * and exponential retry backoff.
+ * Bounded, asynchronous webhook dispatcher with HMAC-SHA256 signatures,
+ * SSRF-safe pinned-DNS HTTP delivery, and exponential retry backoff.
  */
 export class WebhookDispatcher {
   private readonly storage: StorageAdapter;
   private readonly logger: Logger;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
+  private readonly maxRetryTimers: number;
   private readonly queue: BoundedQueue<QueuedDelivery>;
   private readonly retryTimers = new Set<NodeJS.Timeout>();
   private readonly unsubscribe: () => void;
@@ -44,6 +46,7 @@ export class WebhookDispatcher {
     this.logger = options.logger.child({ component: 'WebhookDispatcher' });
     this.timeoutMs = options.timeoutMs ?? 5_000;
     this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetryTimers = options.maxRetryTimers ?? 1_000;
     this.queue = new BoundedQueue<QueuedDelivery>(options.maxQueueSize ?? 1_000, 'drop-oldest');
 
     this.unsubscribe = options.eventBus.subscribe('*', (event) => {
@@ -53,6 +56,18 @@ export class WebhookDispatcher {
 
   public get pendingCount(): number {
     return this.queue.size;
+  }
+
+  public getStats(): {
+    pendingCount: number;
+    droppedCount: number;
+    activeRetryTimers: number;
+  } {
+    return {
+      pendingCount: this.queue.size,
+      droppedCount: this.queue.droppedCount,
+      activeRetryTimers: this.retryTimers.size,
+    };
   }
 
   public stop(): void {
@@ -75,12 +90,19 @@ export class WebhookDispatcher {
       return;
     }
 
+    const prevDropped = this.queue.droppedCount;
     this.queue.push({
       event,
       url: webhook.url,
       secret: webhook.secret,
       attempt: 0,
     });
+    if (this.queue.droppedCount > prevDropped) {
+      this.logger.warn(
+        { droppedCount: this.queue.droppedCount, sessionId: event.sessionId },
+        'Webhook queue full; dropped oldest event',
+      );
+    }
     void this.drain();
   }
 
@@ -105,16 +127,9 @@ export class WebhookDispatcher {
     const body = JSON.stringify(item.event);
     const signature = computeHmacSha256(`${timestamp}.${body}`, item.secret);
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    timer.unref();
-
     try {
-      await assertSafeWebhookUrl(item.url);
-
-      const response = await fetch(item.url, {
+      const response = await safeHttpRequest(item.url, {
         method: 'POST',
-        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           'x-featherwa-signature-256': `sha256=${signature}`,
@@ -122,14 +137,19 @@ export class WebhookDispatcher {
           'x-featherwa-event': item.event.type,
         },
         body,
-        signal: controller.signal,
+        timeoutMs: this.timeoutMs,
+        maxResponseBytes: 4096,
       });
 
-      if (!response.ok) {
-        throw new Error(`Webhook HTTP ${response.status}`);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new Error(`Webhook HTTP ${response.statusCode}`);
       }
     } catch (err) {
-      if (item.attempt < this.maxRetries && !this.stopped) {
+      if (
+        item.attempt < this.maxRetries &&
+        !this.stopped &&
+        this.retryTimers.size < this.maxRetryTimers
+      ) {
         const delayMs = Math.min(15_000, 500 * Math.pow(2, item.attempt));
         const retryTimer = setTimeout(() => {
           this.retryTimers.delete(retryTimer);
@@ -146,8 +166,6 @@ export class WebhookDispatcher {
           'Webhook delivery failed after retries',
         );
       }
-    } finally {
-      clearTimeout(timer);
     }
   }
 }
