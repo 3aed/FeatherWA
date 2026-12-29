@@ -48,6 +48,7 @@ export class BaileysProvider implements WhatsAppProvider {
   private readonly retryCaches = new Map<string, BoundedBaileysCache>();
   private readonly handlers = new Set<ProviderEventHandler>();
   private readonly seenInboundIds = new BoundedLruCache<string, true>(4_096, 5 * 60_000);
+  private readonly lastAckStatus = new BoundedLruCache<string, number>(4_096, 5 * 60_000);
 
   constructor(options: BaileysProviderOptions) {
     this.authStore = options.authStore;
@@ -215,6 +216,13 @@ export class BaileysProvider implements WhatsAppProvider {
         if (statusNum === undefined || statusNum === null) continue;
         const messageId = item.key.id ?? '';
         if (messageId.length === 0) continue;
+        const ackKey = `${sessionId}:${messageId}`;
+        const statusCode = Number(statusNum);
+        const prevStatus = this.lastAckStatus.get(ackKey);
+        if (prevStatus !== undefined && statusCode <= prevStatus) {
+          continue;
+        }
+        this.lastAckStatus.set(ackKey, statusCode);
 
         this.emit({
           type: 'message.ack',
@@ -223,7 +231,7 @@ export class BaileysProvider implements WhatsAppProvider {
             messageId,
             sessionId,
             remoteJid: item.key.remoteJid ?? '',
-            status: mapBaileysAckStatus(Number(statusNum)),
+            status: mapBaileysAckStatus(statusCode),
             timestamp: Date.now(),
           },
           timestamp: Date.now(),

@@ -2,7 +2,7 @@
 
 ## 1. Authentication & Authorization
 
-- **API Key Authentication**: All `/v1/*` endpoints require a valid API key via `Authorization: Bearer <key>` or `X-API-Key: <key>`. Keys are compared using `crypto.timingSafeEqual` (`constantTimeEqual`).
+- **API Key Authentication**: All `/v1/*` routes and `/metrics` require a valid API key via `Authorization: Bearer <key>` or `X-API-Key: <key>`. Keys are compared using SHA-256 + `crypto.timingSafeEqual` (`constantTimeEqual`).
 - **Session Ownership Isolation**: Every API key maps to an `ownerId`. All session reads, connections, disconnections, deletions, message sends, and webhook updates verify `session.ownerId === caller.ownerId` (returning `403 Forbidden` on mismatch).
 
 ## 2. Cryptographic Protection of Credentials

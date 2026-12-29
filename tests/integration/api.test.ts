@@ -154,7 +154,12 @@ describe('API & SessionManager integration (simulated provider)', () => {
     const readyJson = (await ready.json()) as { status: string };
     expect(readyJson.status).toBe('ready');
 
-    const metrics = await app.request('/metrics');
+    const unauthMetrics = await app.request('/metrics');
+    expect(unauthMetrics.status).toBe(401);
+
+    const metrics = await app.request('/metrics', {
+      headers: { 'x-api-key': 'key-tenant-1' },
+    });
     expect(metrics.status).toBe(200);
     const metricsText = await metrics.text();
     expect(metricsText).toContain('featherwa_process_rss_bytes');

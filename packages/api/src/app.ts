@@ -144,7 +144,7 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     return c.json({ status: 'ready', storage: 'ok' });
   });
 
-  app.get('/metrics', (c) => {
+  app.get('/metrics', createAuthMiddleware(deps.apiKeys), (c) => {
     const s = deps.resourceMonitor.snapshot();
     const lines = [
       '# HELP featherwa_process_rss_bytes Process resident set size in bytes',
