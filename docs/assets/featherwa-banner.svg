@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 320" width="1040" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">FeatherWA — v0.1.0-beta.1</title>
+  <desc id="desc">A purple feather on a dark background with the words Lightweight. Browserless. Developer-first.</desc>
+  <rect width="1040" height="320" rx="12" fill="#171D28"/>
+  <g transform="translate(489 38) scale(2.58)" fill="none" stroke="#A78BFA" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.3 3.7a5.8 5.8 0 0 1 0 8.2L12 20H4v-8l8.3-8.3a5.8 5.8 0 0 1 8 0Z"/>
+    <path d="m2 22 14-14M9 15h6"/>
+  </g>
+  <g text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+    <text x="520" y="166" font-size="48" font-weight="700" letter-spacing="-1.4" fill="#F1F3F7">FeatherWA</text>
+    <text x="520" y="224" font-size="29" font-weight="400" fill="#C4B5FD">Lightweight. Browserless. Developer-first.</text>
+    <text x="520" y="274" font-size="26" font-weight="400" fill="#C0C7D2">v0.1.0-beta.1</text>
+  </g>
+</svg>
