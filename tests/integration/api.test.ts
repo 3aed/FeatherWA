@@ -325,6 +325,32 @@ describe('API & SessionManager integration (simulated provider)', () => {
     expect(r1.receipt.messageId).toBe(r2.receipt.messageId);
     expect(provider.sendCalls).toBe(1);
 
+    // Normalizes leading '+' and returns 400 on invalid recipient
+    const plusSend = await app.request('/v1/sessions/wa-p1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'key-tenant-1' },
+      body: JSON.stringify({
+        type: 'text',
+        to: '+1234567890@s.whatsapp.net',
+        text: 'Normalized plus',
+      }),
+    });
+    expect(plusSend.status).toBe(202);
+    expect(((await plusSend.json()) as { receipt: { to: string } }).receipt.to).toBe(
+      '1234567890@s.whatsapp.net',
+    );
+
+    const badRecipient = await app.request('/v1/sessions/wa-p1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'key-tenant-1' },
+      body: JSON.stringify({
+        type: 'text',
+        to: 'invalid-recipient',
+        text: 'Should fail',
+      }),
+    });
+    expect(badRecipient.status).toBe(400);
+
     // Logout transitions to logged_out
     const logoutRes = await app.request('/v1/sessions/wa-p1/logout', {
       method: 'POST',

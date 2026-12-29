@@ -1,6 +1,77 @@
 import { z } from 'zod';
+import { ValidationError } from './errors.js';
 
 export const SESSION_ID_REGEX = /^[a-zA-Z0-9_-]{3,64}$/;
+
+/**
+ * Normalizes and validates a WhatsApp recipient identifier:
+ * - Phone numbers with or without leading '+' (e.g. "+15551234567", "15551234567")
+ * - Phone JIDs with or without leading '+' (e.g. "+15551234567@s.whatsapp.net")
+ * - LID JIDs (e.g. "1234567890@lid")
+ * - Group JIDs (e.g. "1234567890-1610000000@g.us" or "120363000000000000@g.us")
+ */
+export function normalizeRecipientJid(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new ValidationError('Recipient identifier cannot be empty');
+  }
+
+  const atIndex = trimmed.indexOf('@');
+  if (atIndex === -1) {
+    const digits = trimmed.replace(/[\s\-()]/g, '').replace(/^\+/, '');
+    if (!/^\d{7,15}$/.test(digits)) {
+      throw new ValidationError(
+        'Invalid recipient phone number: expected 7-15 digits (optional leading +)',
+      );
+    }
+    return `${digits}@s.whatsapp.net`;
+  }
+
+  if (trimmed.indexOf('@', atIndex + 1) !== -1) {
+    throw new ValidationError('Invalid recipient JID format');
+  }
+
+  const userPart = trimmed.slice(0, atIndex);
+  const domainPart = trimmed.slice(atIndex + 1).toLowerCase();
+
+  if (domainPart === 's.whatsapp.net' || domainPart === 'c.us') {
+    const digits = userPart.replace(/[\s\-()]/g, '').replace(/^\+/, '');
+    if (!/^\d{7,15}$/.test(digits)) {
+      throw new ValidationError(
+        'Invalid WhatsApp user JID: expected 7-15 digits before @s.whatsapp.net',
+      );
+    }
+    return `${digits}@s.whatsapp.net`;
+  }
+
+  if (domainPart === 'lid') {
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(userPart)) {
+      throw new ValidationError('Invalid LID JID');
+    }
+    return `${userPart}@lid`;
+  }
+
+  if (domainPart === 'g.us') {
+    if (!/^\d{5,32}(-\d{1,16})?$/.test(userPart)) {
+      throw new ValidationError('Invalid group JID');
+    }
+    return `${userPart}@g.us`;
+  }
+
+  throw new ValidationError(`Unsupported recipient JID domain: "${domainPart}"`);
+}
+
+const recipientJidSchema = z.string().transform((val, ctx) => {
+  try {
+    return normalizeRecipientJid(val);
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      message: err instanceof Error ? err.message : 'Invalid recipient identifier',
+    });
+    return z.NEVER;
+  }
+});
 
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -33,13 +104,13 @@ export const pairingCodeSchema = z.object({
 export const sendMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('text'),
-    to: z.string().min(5).max(128),
+    to: recipientJidSchema,
     text: z.string().min(1).max(4096),
     idempotencyKey: z.string().min(1).max(128).optional(),
   }),
   z.object({
     type: z.literal('image'),
-    to: z.string().min(5).max(128),
+    to: recipientJidSchema,
     mediaUrl: z.string().url(),
     mimeType: z.string().min(3).max(100),
     caption: z.string().max(1024).optional(),
@@ -47,7 +118,7 @@ export const sendMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('document'),
-    to: z.string().min(5).max(128),
+    to: recipientJidSchema,
     mediaUrl: z.string().url(),
     mimeType: z.string().min(3).max(100),
     fileName: z.string().min(1).max(255).optional(),
