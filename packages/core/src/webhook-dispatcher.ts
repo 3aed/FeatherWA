@@ -27,6 +27,7 @@ export interface WebhookDispatcherOptions {
   readonly maxQueueSize?: number;
   readonly maxPendingPerSession?: number;
   readonly maxRetryTimers?: number;
+  readonly recoveryIntervalMs?: number;
   readonly httpDeliver?: WebhookHttpDeliverFn;
 }
 
@@ -41,9 +42,9 @@ const defaultHttpDeliver: WebhookHttpDeliverFn = async (url, headers, body, time
 };
 
 /**
- * Durable, SQLite-backed webhook dispatcher with versioned event envelopes,
- * HMAC-SHA256 signatures, replay-protection timestamps, bounded queues,
- * exponential retry backoff, and dead-letter handling.
+ * Durable, SQLite-backed webhook dispatcher with at-least-once delivery semantics,
+ * atomic delivery claims, periodic recovery of due/stranded/future-dated retries,
+ * versioned event envelopes, HMAC-SHA256 signatures, and dead-letter handling.
  */
 export class WebhookDispatcher {
   private readonly storage: StorageAdapter;
@@ -52,11 +53,14 @@ export class WebhookDispatcher {
   private readonly maxRetries: number;
   private readonly maxPendingPerSession: number;
   private readonly maxRetryTimers: number;
+  private readonly recoveryIntervalMs: number;
   private readonly httpDeliver: WebhookHttpDeliverFn;
   private readonly queue: BoundedQueue<WebhookDeliveryRecord>;
   private readonly retryTimers = new Set<NodeJS.Timeout>();
+  private recoveryTimer: NodeJS.Timeout | null = null;
   private readonly unsubscribe: () => void;
   private processing = false;
+  private drainPromise: Promise<void> | null = null;
   private stopped = false;
 
   constructor(options: WebhookDispatcherOptions) {
@@ -66,6 +70,7 @@ export class WebhookDispatcher {
     this.maxRetries = options.maxRetries ?? 3;
     this.maxPendingPerSession = options.maxPendingPerSession ?? 1_000;
     this.maxRetryTimers = options.maxRetryTimers ?? 1_000;
+    this.recoveryIntervalMs = options.recoveryIntervalMs ?? 5_000;
     this.httpDeliver = options.httpDeliver ?? defaultHttpDeliver;
     this.queue = new BoundedQueue<WebhookDeliveryRecord>(
       options.maxQueueSize ?? 1_000,
@@ -94,11 +99,27 @@ export class WebhookDispatcher {
   }
 
   /**
-   * Recovers due pending webhook deliveries from SQLite after a process restart.
+   * Starts bounded periodic recovery for due deliveries, future-dated retries
+   * after restart, and any persisted events stranded by in-memory queue caps.
+   */
+  public startPeriodicRecovery(): void {
+    if (this.recoveryTimer !== null || this.stopped) {
+      return;
+    }
+    this.recoveryTimer = setInterval(() => {
+      if (!this.stopped) {
+        this.recoverPending(50);
+      }
+    }, this.recoveryIntervalMs);
+    this.recoveryTimer.unref();
+  }
+
+  /**
+   * Atomically claims due pending deliveries from SQLite and schedules them.
    */
   public recoverPending(limit = 100): number {
     if (this.stopped) return 0;
-    const due = this.storage.getDueWebhookDeliveries(Date.now(), limit);
+    const due = this.storage.claimDueWebhookDeliveries(Date.now(), limit);
     for (const record of due) {
       this.queue.push(record);
     }
@@ -108,14 +129,25 @@ export class WebhookDispatcher {
     return due.length;
   }
 
-  public stop(): void {
+  public async stop(drainTimeoutMs = 3_000): Promise<void> {
     this.stopped = true;
     this.unsubscribe();
+    if (this.recoveryTimer !== null) {
+      clearInterval(this.recoveryTimer);
+      this.recoveryTimer = null;
+    }
     for (const timer of this.retryTimers) {
       clearTimeout(timer);
     }
     this.retryTimers.clear();
     this.queue.clear();
+
+    if (this.drainPromise !== null) {
+      await Promise.race([
+        this.drainPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, drainTimeoutMs)),
+      ]);
+    }
   }
 
   private enqueue(event: ProviderEvent): void {
@@ -147,7 +179,7 @@ export class WebhookDispatcher {
       data: event,
     };
 
-    const record = this.storage.enqueueWebhookDelivery({
+    this.storage.enqueueWebhookDelivery({
       id: randomUUID(),
       sessionId: event.sessionId,
       eventId,
@@ -158,33 +190,53 @@ export class WebhookDispatcher {
       nextAttemptAt: Date.now(),
     });
 
-    this.queue.push(record);
-    void this.drain();
+    // Claim atomically and dispatch if in-memory queue has capacity;
+    // if queue is full, periodic recovery will claim it from SQLite later.
+    if (this.queue.size < this.queue.maxCapacity) {
+      this.recoverPending(1);
+    }
   }
 
-  private async drain(): Promise<void> {
+  private drain(): Promise<void> {
     if (this.processing || this.stopped) {
-      return;
+      return this.drainPromise ?? Promise.resolve();
     }
     this.processing = true;
-    try {
-      while (!this.stopped && this.queue.size > 0) {
-        const item = this.queue.shift();
-        if (item === undefined) break;
-        await this.deliver(item);
+    this.drainPromise = (async () => {
+      try {
+        while (!this.stopped && this.queue.size > 0) {
+          const item = this.queue.shift();
+          if (item === undefined) break;
+          await this.deliver(item);
+        }
+      } finally {
+        this.processing = false;
+        this.drainPromise = null;
       }
-    } finally {
-      this.processing = false;
-    }
+    })();
+    return this.drainPromise;
   }
 
   private async deliver(item: WebhookDeliveryRecord): Promise<void> {
+    // Re-check current webhook config to honor disablement and secret rotation
+    const currentWebhook = this.storage.getWebhook(item.sessionId);
+    if (currentWebhook === undefined || !currentWebhook.enabled) {
+      this.storage.markWebhookDeadLetter(
+        item.id,
+        item.attemptCount,
+        'Webhook disabled or deleted prior to delivery',
+      );
+      return;
+    }
+
+    const activeSecret = currentWebhook.secret;
+    const activeUrl = currentWebhook.url;
     const timestamp = String(Date.now());
-    const signature = computeHmacSha256(`${timestamp}.${item.payloadJson}`, item.secret);
+    const signature = computeHmacSha256(`${timestamp}.${item.payloadJson}`, activeSecret);
 
     try {
       const response = await this.httpDeliver(
-        item.url,
+        activeUrl,
         {
           'content-type': 'application/json',
           'x-featherwa-event-id': item.eventId,
@@ -217,13 +269,7 @@ export class WebhookDispatcher {
         const retryTimer = setTimeout(() => {
           this.retryTimers.delete(retryTimer);
           if (!this.stopped) {
-            this.queue.push({
-              ...item,
-              attemptCount: nextAttemptCount,
-              nextAttemptAt,
-              lastError: errMsg,
-            });
-            void this.drain();
+            this.recoverPending(10);
           }
         }, delayMs);
         retryTimer.unref();

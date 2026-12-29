@@ -84,6 +84,7 @@ export const envSchema = z.object({
   FEATHERWA_MAX_SESSIONS: z.coerce.number().int().min(1).max(10000).default(50),
   FEATHERWA_WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
   FEATHERWA_WEBHOOK_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
+  FEATHERWA_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(7),
   FEATHERWA_ENABLE_DOCS_UI: z
     .enum(['true', 'false'])
     .default('false')

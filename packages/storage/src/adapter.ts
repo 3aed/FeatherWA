@@ -74,7 +74,11 @@ export interface StorageAdapter {
   deleteWebhook(sessionId: string): boolean;
 
   enqueueWebhookDelivery(input: EnqueueWebhookDeliveryInput): WebhookDeliveryRecord;
-  getDueWebhookDeliveries(nowMs: number, limit: number): WebhookDeliveryRecord[];
+  claimDueWebhookDeliveries(
+    nowMs: number,
+    limit: number,
+    leaseMs?: number,
+  ): WebhookDeliveryRecord[];
   markWebhookDelivered(id: string): void;
   scheduleWebhookRetry(
     id: string,
@@ -85,4 +89,5 @@ export interface StorageAdapter {
   markWebhookDeadLetter(id: string, attemptCount: number, lastError: string): void;
   getWebhookStats(sessionId: string): WebhookDeliveryStats;
   listWebhookDeadLetters(sessionId: string, limit?: number): WebhookDeliveryRecord[];
+  pruneWebhookDeliveries(olderThanMs: number): number;
 }

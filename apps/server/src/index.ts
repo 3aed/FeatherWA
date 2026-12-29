@@ -19,8 +19,14 @@ function main(): void {
 
   const logger = createLogger({ level: env.LOG_LEVEL, name: 'featherwa-server' });
 
-  const storage = new SqliteStorageAdapter(env.FEATHERWA_DB_PATH);
+  const storage = new SqliteStorageAdapter(env.FEATHERWA_DB_PATH, encryptionKey);
   storage.init();
+  const pruned = storage.pruneWebhookDeliveries(
+    Date.now() - env.FEATHERWA_RETENTION_DAYS * 86_400_000,
+  );
+  if (pruned > 0) {
+    logger.info({ pruned }, 'Pruned expired webhook delivery records');
+  }
 
   const authStore = new EncryptedAuthStore(storage, encryptionKey);
   const eventBus = new EventBus(logger);
@@ -77,6 +83,7 @@ function main(): void {
   });
 
   webhookDispatcher.recoverPending();
+  webhookDispatcher.startPeriodicRecovery();
 
   const server = serve(
     {
@@ -98,7 +105,7 @@ function main(): void {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    webhookDispatcher.stop();
+    await webhookDispatcher.stop();
     await sessionManager.shutdown();
     resourceMonitor.stop();
     storage.close();

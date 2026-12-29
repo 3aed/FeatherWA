@@ -45,6 +45,7 @@ pnpm test
 - [Architecture](docs/ARCHITECTURE.md)
 - [Session Lifecycle](docs/SESSION_LIFECYCLE.md)
 - [Security](docs/SECURITY.md)
+- [Security Audit Report](docs/SECURITY_AUDIT.md)
 - [Performance & Benchmarks](docs/PERFORMANCE.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Changelog](CHANGELOG.md)

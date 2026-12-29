@@ -2,6 +2,18 @@
 
 All notable changes to FeatherWA are documented in this file.
 
+## [0.4.0] - 2026-12-29 (Phase 4 — Security & Production Hardening)
+
+### Added
+
+- Atomic SQLite webhook delivery claims (`claimDueWebhookDeliveries` with lease expiration) and bounded periodic recovery (`startPeriodicRecovery()`).
+- AES-256-GCM encryption at rest for `webhooks.secret` and `webhook_deliveries` (`payload_json` and `secret`) using session/delivery-bound AAD.
+- Configurable webhook delivery retention pruning (`FEATHERWA_RETENTION_DAYS`, default `7`).
+- Per-owner concurrent SSE connection limit (`maxSsePerOwner = 10`) and write backpressure guard on `GET /v1/sessions/:id/events`.
+- Self-hosted `/docs` API explorer with strict CSP and zero external CDN scripts (disabled by default).
+- Phase 4 Security Audit Report ([SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md)) and adversarial security tests (`tests/unit/security-adversarial.test.ts`).
+- CI dependency audit (`pnpm audit --prod`) and Docker Compose resource/privilege limits.
+
 ## [0.3.0] - 2026-12-29 (Phase 3 — Developer API & Webhooks)
 
 ### Added

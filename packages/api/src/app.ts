@@ -32,6 +32,7 @@ export interface ApiDependencies {
   readonly maxBodyBytes?: number;
   readonly rateLimitMaxRequests?: number;
   readonly rateLimitWindowMs?: number;
+  readonly maxSsePerOwner?: number;
   readonly enableDocsUi?: boolean;
 }
 
@@ -103,7 +104,9 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
   const maxBodyBytes = deps.maxBodyBytes ?? 65_536;
   const rateLimitMaxRequests = deps.rateLimitMaxRequests ?? 120;
   const rateLimitWindowMs = deps.rateLimitWindowMs ?? 60_000;
+  const maxSsePerOwner = deps.maxSsePerOwner ?? 10;
   const enableDocsUi = deps.enableDocsUi ?? false;
+  const activeSseByOwner = new Map<string, number>();
 
   app.onError((err, c) => {
     if (err instanceof FeatherWAError) {
@@ -192,18 +195,40 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
 
   if (enableDocsUi) {
     app.get('/docs', (c) => {
+      c.header(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self';",
+      );
       return c.html(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>FeatherWA API Docs</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+  <title>FeatherWA Self-Hosted API Explorer</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; background: #0f172a; color: #e2e8f0; }
+    h1 { color: #38bdf8; }
+    .ep { border: 1px solid #334155; border-radius: 6px; padding: 0.75rem 1rem; margin: 0.5rem 0; background: #1e293b; }
+    .method { font-weight: bold; color: #34d399; margin-right: 0.5rem; }
+    code { color: #f8fafc; }
+  </style>
 </head>
 <body>
-  <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <h1>FeatherWA API Explorer (Self-Hosted)</h1>
+  <p>OpenAPI 3.1 Specification: <a href="/v1/openapi.json" style="color:#38bdf8">/v1/openapi.json</a></p>
+  <div id="paths">Loading specification...</div>
   <script>
-    window.ui = SwaggerUIBundle({ url: '/v1/openapi.json', dom_id: '#swagger-ui' });
+    fetch('/v1/openapi.json').then(r => r.json()).then(spec => {
+      const root = document.getElementById('paths');
+      root.innerHTML = '';
+      for (const [path, methods] of Object.entries(spec.paths || {})) {
+        for (const [method, info] of Object.entries(methods)) {
+          const div = document.createElement('div');
+          div.className = 'ep';
+          div.innerHTML = '<span class="method">' + method.toUpperCase() + '</span><code>' + path + '</code> — ' + (info.summary || '');
+          root.appendChild(div);
+        }
+      }
+    }).catch(() => { document.getElementById('paths').textContent = 'Failed to load OpenAPI spec.'; });
   </script>
 </body>
 </html>`);
@@ -301,21 +326,57 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     const sessionId = c.req.param('id');
     deps.sessionManager.requireOwnedSession(sessionId, ownerId);
 
+    const activeCount = activeSseByOwner.get(ownerId) ?? 0;
+    if (activeCount >= maxSsePerOwner) {
+      throw new RateLimitError(`Maximum concurrent SSE connections (${maxSsePerOwner}) reached`);
+    }
+    activeSseByOwner.set(ownerId, activeCount + 1);
+
     return streamSSE(c, async (stream) => {
+      let pendingWrites = 0;
+      const maxPendingWrites = 64;
+      let cleaned = false;
+
+      const cleanup = (): void => {
+        if (cleaned) return;
+        cleaned = true;
+        unsubscribe();
+        clearInterval(heartbeat);
+        const rem = (activeSseByOwner.get(ownerId) ?? 1) - 1;
+        if (rem <= 0) {
+          activeSseByOwner.delete(ownerId);
+        } else {
+          activeSseByOwner.set(ownerId, rem);
+        }
+      };
+
       const unsubscribe = deps.eventBus.subscribe('*', (event) => {
         if (event.sessionId !== sessionId) return;
-        void stream.writeSSE({
-          event: event.type,
-          data: JSON.stringify(event),
-        });
+        if (pendingWrites >= maxPendingWrites) {
+          return;
+        }
+        pendingWrites += 1;
+        void stream
+          .writeSSE({
+            event: event.type,
+            data: JSON.stringify(event),
+          })
+          .finally(() => {
+            pendingWrites = Math.max(0, pendingWrites - 1);
+          });
       });
 
-      stream.onAbort(() => {
-        unsubscribe();
-      });
+      const heartbeat = setInterval(() => {
+        if (pendingWrites >= maxPendingWrites) return;
+        void stream.writeSSE({ event: 'ping', data: '{}' });
+      }, 25_000);
+      heartbeat.unref();
 
       await new Promise<void>((resolve) => {
-        stream.onAbort(() => resolve());
+        stream.onAbort(() => {
+          cleanup();
+          resolve();
+        });
       });
     });
   });

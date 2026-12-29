@@ -12,8 +12,8 @@ describe('Durable WebhookDispatcher, replay protection, retries & DLQ', () => {
   let storage: SqliteStorageAdapter;
   let dispatcher: WebhookDispatcher;
 
-  afterEach(() => {
-    dispatcher?.stop();
+  afterEach(async () => {
+    await dispatcher?.stop();
     storage?.close();
   });
 
@@ -118,5 +118,85 @@ describe('Durable WebhookDispatcher, replay protection, retries & DLQ', () => {
 
     expect(deliveredEnvelopes).toHaveLength(1);
     expect(storage.getWebhookStats('wh-sess').delivered).toBe(1);
+  });
+
+  it('honors webhook disablement and secret rotation on pending deliveries', async () => {
+    const logger = createLogger({ level: 'silent' });
+    storage = new SqliteStorageAdapter(':memory:');
+    storage.init();
+    storage.createSession({ id: 'rot-sess', ownerId: 'owner-1', status: 'created' });
+    storage.upsertWebhook({
+      sessionId: 'rot-sess',
+      url: 'https://93.184.216.34/webhook',
+      secret: 'old-secret-at-least-16-chars',
+      events: ['*'],
+      enabled: true,
+    });
+
+    const eventBus = new EventBus(logger);
+    let observedSig = '';
+    let observedBody = '';
+    let observedTs = '';
+
+    dispatcher = new WebhookDispatcher({
+      storage,
+      eventBus,
+      logger,
+      maxRetries: 0,
+      httpDeliver: (_url, headers, body) => {
+        observedSig = headers['x-featherwa-signature-256'] ?? '';
+        observedTs = headers['x-featherwa-timestamp'] ?? '';
+        observedBody = body;
+        return Promise.resolve({ statusCode: 200 });
+      },
+    });
+
+    // Rotate secret before pending delivery is claimed
+    storage.enqueueWebhookDelivery({
+      id: 'rot-1',
+      sessionId: 'rot-sess',
+      eventId: 'evt-rot-1',
+      eventType: 'message.sent',
+      payloadJson: JSON.stringify({ id: 'evt-rot-1', version: '1.0', type: 'message.sent' }),
+      url: 'https://93.184.216.34/webhook',
+      secret: 'old-secret-at-least-16-chars',
+      nextAttemptAt: Date.now() - 10,
+    });
+    storage.upsertWebhook({
+      sessionId: 'rot-sess',
+      url: 'https://93.184.216.34/webhook',
+      secret: 'new-rotated-secret-16-chars',
+      events: ['*'],
+      enabled: true,
+    });
+
+    dispatcher.recoverPending();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(
+      verifyWebhookSignature(observedBody, 'new-rotated-secret-16-chars', observedSig, observedTs),
+    ).toBe(true);
+
+    // Disable webhook -> pending delivery moves to dead_letter without HTTP call
+    storage.upsertWebhook({
+      sessionId: 'rot-sess',
+      url: 'https://93.184.216.34/webhook',
+      secret: 'new-rotated-secret-16-chars',
+      events: ['*'],
+      enabled: false,
+    });
+    storage.enqueueWebhookDelivery({
+      id: 'dis-1',
+      sessionId: 'rot-sess',
+      eventId: 'evt-dis-1',
+      eventType: 'message.sent',
+      payloadJson: JSON.stringify({ id: 'evt-dis-1', version: '1.0', type: 'message.sent' }),
+      url: 'https://93.184.216.34/webhook',
+      secret: 'new-rotated-secret-16-chars',
+      nextAttemptAt: Date.now() - 10,
+    });
+    dispatcher.recoverPending();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(storage.getWebhookStats('rot-sess').deadLetter).toBe(1);
   });
 });

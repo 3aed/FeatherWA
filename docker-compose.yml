@@ -18,7 +18,15 @@ services:
       FEATHERWA_MAX_SESSIONS: '50'
       FEATHERWA_WEBHOOK_TIMEOUT_MS: '5000'
       FEATHERWA_WEBHOOK_MAX_RETRIES: '3'
+      FEATHERWA_RETENTION_DAYS: '7'
       FEATHERWA_ENABLE_DOCS_UI: 'false'
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 256M
     volumes:
       - featherwa_data:/app/data
     healthcheck:

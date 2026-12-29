@@ -56,7 +56,7 @@ export interface WebhookEventEnvelope {
   readonly data: ProviderEvent;
 }
 
-export type WebhookDeliveryStatus = 'pending' | 'delivered' | 'dead_letter';
+export type WebhookDeliveryStatus = 'pending' | 'processing' | 'delivered' | 'dead_letter';
 
 export interface WebhookDeliveryRecord {
   readonly id: string;

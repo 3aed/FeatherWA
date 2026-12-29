@@ -27,7 +27,17 @@
 ## 5. Dependency Security Audit
 
 - `pnpm audit` verified **0 known vulnerabilities** across all workspace dependencies (`baileys@7.3.1` pinned, `hono@^5.0.6`, `@hono/node-server@^2.2.0`, `zod@^4.6.6`, `vitest@^5.1.2`).
+- See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the full Phase 4 security audit report.
 
-## 6. Platform Compliance
+## 6. Backup, Recovery & Log Rotation
+
+- **Safe SQLite Backup (while WAL is active)**: Use SQLite's online backup command rather than copying raw `-wal`/`-shm` files mid-write:
+  ```bash
+  sqlite3 /app/data/featherwa.db "VACUUM INTO '/backups/featherwa-backup.db';"
+  ```
+- **Recovery**: Stop the server, restore the backup file to `FEATHERWA_DB_PATH`, ensure `FEATHERWA_ENCRYPTION_KEY` matches the key used to encrypt the database, and restart.
+- **Log Rotation**: FeatherWA writes structured JSON logs to `stdout` (with Pino secret redaction). In production, configure Docker `json-file` log driver (`max-size: "10m"`, `max-file: "5"`) or `logrotate` / `systemd-journald`.
+
+## 7. Platform Compliance
 
 - FeatherWA is built for legitimate, consent-based automation. Do not use it for unsolicited bulk messaging or spam.

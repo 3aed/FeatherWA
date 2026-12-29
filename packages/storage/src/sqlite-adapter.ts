@@ -2,6 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import {
+  decryptAes256Gcm,
+  encryptAes256Gcm,
   SessionAlreadyExistsError,
   SessionNotFoundError,
   type SessionRecord,
@@ -78,21 +80,27 @@ interface PreparedStatements {
   deleteWebhook: StatementSync;
   insertWebhookDelivery: StatementSync;
   getDueWebhookDeliveries: StatementSync;
+  claimWebhookDelivery: StatementSync;
   markWebhookDelivered: StatementSync;
   scheduleWebhookRetry: StatementSync;
   markWebhookDeadLetter: StatementSync;
   getWebhookDeliveryCounts: StatementSync;
   listWebhookDeadLetters: StatementSync;
+  pruneWebhookDeliveries: StatementSync;
   ping: StatementSync;
 }
 
+const ENC_PREFIX = 'enc:v1:';
+
 export class SqliteStorageAdapter implements StorageAdapter {
   private readonly dbPath: string;
+  private readonly encryptionKey: Buffer | undefined;
   private db: DatabaseSync | null = null;
   private stmts: PreparedStatements | null = null;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, encryptionKey?: Buffer) {
     this.dbPath = dbPath;
+    this.encryptionKey = encryptionKey;
   }
 
   public init(): void {
@@ -182,9 +190,15 @@ export class SqliteStorageAdapter implements StorageAdapter {
       `),
       getDueWebhookDeliveries: db.prepare(`
         SELECT * FROM webhook_deliveries
-        WHERE status = 'pending' AND next_attempt_at <= ?
+        WHERE (status = 'pending' AND next_attempt_at <= ?)
+           OR (status = 'processing' AND updated_at <= ?)
         ORDER BY next_attempt_at ASC
         LIMIT ?
+      `),
+      claimWebhookDelivery: db.prepare(`
+        UPDATE webhook_deliveries
+        SET status = 'processing', updated_at = ?
+        WHERE id = ?
       `),
       markWebhookDelivered: db.prepare(`
         UPDATE webhook_deliveries
@@ -193,7 +207,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       `),
       scheduleWebhookRetry: db.prepare(`
         UPDATE webhook_deliveries
-        SET attempt_count = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
+        SET status = 'pending', attempt_count = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
         WHERE id = ?
       `),
       markWebhookDeadLetter: db.prepare(`
@@ -212,6 +226,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
         WHERE session_id = ? AND status = 'dead_letter'
         ORDER BY updated_at DESC
         LIMIT ?
+      `),
+      pruneWebhookDeliveries: db.prepare(`
+        DELETE FROM webhook_deliveries
+        WHERE status IN ('delivered', 'dead_letter') AND updated_at < ?
       `),
       ping: db.prepare('SELECT 1 AS ok'),
     };
@@ -394,10 +412,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
   public upsertWebhook(input: UpsertWebhookInput): WebhookConfig {
     const { stmts } = this.requireReady();
     const now = Date.now();
+    const storedSecret = this.protectField(input.secret, `webhook-secret:${input.sessionId}`);
     stmts.upsertWebhook.run(
       input.sessionId,
       input.url,
-      input.secret,
+      storedSecret,
       JSON.stringify(input.events),
       input.enabled ? 1 : 0,
       now,
@@ -413,7 +432,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
   public getWebhook(sessionId: string): WebhookConfig | undefined {
     const { stmts } = this.requireReady();
     const row = stmts.getWebhook.get(sessionId) as WebhookRow | undefined;
-    return row !== undefined ? mapWebhookRow(row) : undefined;
+    if (row === undefined) return undefined;
+    return {
+      sessionId: row.session_id,
+      url: row.url,
+      secret: this.unprotectField(row.secret, `webhook-secret:${row.session_id}`),
+      events: JSON.parse(row.events_json) as string[],
+      enabled: row.enabled === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 
   public deleteWebhook(sessionId: string): boolean {
@@ -425,14 +453,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
   public enqueueWebhookDelivery(input: EnqueueWebhookDeliveryInput): WebhookDeliveryRecord {
     const { stmts } = this.requireReady();
     const now = Date.now();
+    const storedPayload = this.protectField(input.payloadJson, `webhook-payload:${input.id}`);
+    const storedSecret = this.protectField(input.secret, `webhook-delivery-secret:${input.id}`);
     stmts.insertWebhookDelivery.run(
       input.id,
       input.sessionId,
       input.eventId,
       input.eventType,
-      input.payloadJson,
+      storedPayload,
       input.url,
-      input.secret,
+      storedSecret,
       input.nextAttemptAt,
       now,
       now,
@@ -453,10 +483,32 @@ export class SqliteStorageAdapter implements StorageAdapter {
     };
   }
 
-  public getDueWebhookDeliveries(nowMs: number, limit: number): WebhookDeliveryRecord[] {
-    const { stmts } = this.requireReady();
-    const rows = stmts.getDueWebhookDeliveries.all(nowMs, limit) as unknown as WebhookDeliveryRow[];
-    return rows.map(mapWebhookDeliveryRow);
+  public claimDueWebhookDeliveries(
+    nowMs: number,
+    limit: number,
+    leaseMs = 60_000,
+  ): WebhookDeliveryRecord[] {
+    const { db, stmts } = this.requireReady();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = stmts.getDueWebhookDeliveries.all(
+        nowMs,
+        nowMs - leaseMs,
+        limit,
+      ) as unknown as WebhookDeliveryRow[];
+      for (const row of rows) {
+        stmts.claimWebhookDelivery.run(nowMs, row.id);
+      }
+      db.exec('COMMIT');
+      return rows.map((row) => ({
+        ...this.mapDeliveryRow(row),
+        status: 'processing' as const,
+        updatedAt: nowMs,
+      }));
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   public markWebhookDelivered(id: string): void {
@@ -489,7 +541,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     let delivered = 0;
     let deadLetter = 0;
     for (const row of rows) {
-      if (row.status === 'pending') pending = row.cnt;
+      if (row.status === 'pending' || row.status === 'processing') pending += row.cnt;
       else if (row.status === 'delivered') delivered = row.cnt;
       else if (row.status === 'dead_letter') deadLetter = row.cnt;
     }
@@ -502,7 +554,50 @@ export class SqliteStorageAdapter implements StorageAdapter {
       sessionId,
       limit,
     ) as unknown as WebhookDeliveryRow[];
-    return rows.map(mapWebhookDeliveryRow);
+    return rows.map((row) => this.mapDeliveryRow(row));
+  }
+
+  public pruneWebhookDeliveries(olderThanMs: number): number {
+    const { stmts } = this.requireReady();
+    const result = stmts.pruneWebhookDeliveries.run(olderThanMs);
+    return Number(result.changes);
+  }
+
+  private protectField(value: string, aad: string): string {
+    if (this.encryptionKey === undefined) {
+      return value;
+    }
+    const encrypted = encryptAes256Gcm(value, this.encryptionKey, aad);
+    return `${ENC_PREFIX}${encrypted.toString('base64')}`;
+  }
+
+  private unprotectField(stored: string, aad: string): string {
+    if (!stored.startsWith(ENC_PREFIX)) {
+      return stored;
+    }
+    if (this.encryptionKey === undefined) {
+      throw new Error('Encrypted SQLite field encountered without encryptionKey configured');
+    }
+    const raw = Buffer.from(stored.slice(ENC_PREFIX.length), 'base64');
+    return decryptAes256Gcm(raw, this.encryptionKey, aad).toString('utf8');
+  }
+
+  private mapDeliveryRow(row: WebhookDeliveryRow): WebhookDeliveryRecord {
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      eventId: row.event_id,
+      eventType: row.event_type,
+      payloadJson: this.unprotectField(row.payload_json, `webhook-payload:${row.id}`),
+      url: row.url,
+      secret: this.unprotectField(row.secret, `webhook-delivery-secret:${row.id}`),
+      status: row.status as WebhookDeliveryStatus,
+      attemptCount: row.attempt_count,
+      nextAttemptAt: row.next_attempt_at,
+      ...(row.last_error !== null ? { lastError: row.last_error } : {}),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 }
 
@@ -519,35 +614,5 @@ function mapSessionRow(row: SessionRow): SessionRecord {
     ...(row.label !== null ? { label: row.label } : {}),
     ...(row.jid !== null ? { jid: row.jid } : {}),
     ...(row.last_error !== null ? { lastError: row.last_error } : {}),
-  };
-}
-
-function mapWebhookRow(row: WebhookRow): WebhookConfig {
-  return {
-    sessionId: row.session_id,
-    url: row.url,
-    secret: row.secret,
-    events: JSON.parse(row.events_json) as string[],
-    enabled: row.enabled === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
-function mapWebhookDeliveryRow(row: WebhookDeliveryRow): WebhookDeliveryRecord {
-  return {
-    id: row.id,
-    sessionId: row.session_id,
-    eventId: row.event_id,
-    eventType: row.event_type,
-    payloadJson: row.payload_json,
-    url: row.url,
-    secret: row.secret,
-    status: row.status as WebhookDeliveryStatus,
-    attemptCount: row.attempt_count,
-    nextAttemptAt: row.next_attempt_at,
-    ...(row.last_error !== null ? { lastError: row.last_error } : {}),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
   };
 }
