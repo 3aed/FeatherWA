@@ -103,6 +103,7 @@ interface PreparedStatements {
   listAuthKeyIds: StatementSync;
   deleteCredsBySession: StatementSync;
   deleteKeysBySession: StatementSync;
+  deleteRetryMessagesBySession: StatementSync;
   upsertWebhook: StatementSync;
   getWebhook: StatementSync;
   deleteWebhook: StatementSync;
@@ -208,6 +209,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
       ),
       deleteCredsBySession: db.prepare('DELETE FROM auth_creds WHERE session_id = ?'),
       deleteKeysBySession: db.prepare('DELETE FROM auth_keys WHERE session_id = ?'),
+      deleteRetryMessagesBySession: db.prepare(
+        'DELETE FROM message_retry_cache WHERE session_id = ?',
+      ),
       upsertWebhook: db.prepare(`
         INSERT INTO webhooks (session_id, url, secret, events_json, enabled, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -329,7 +333,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
         DELETE FROM idempotency_records
         WHERE owner_id = ? AND session_id = ? AND idempotency_key = ?
       `),
-      pruneIdempotencyRecords: db.prepare('DELETE FROM idempotency_records WHERE expires_at <= ?'),
+      pruneIdempotencyRecords: db.prepare(
+        "DELETE FROM idempotency_records WHERE expires_at <= ? AND status != 'in_flight'",
+      ),
       ping: db.prepare('SELECT 1 AS ok'),
     };
   }
@@ -501,6 +507,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     try {
       stmts.deleteCredsBySession.run(sessionId);
       stmts.deleteKeysBySession.run(sessionId);
+      stmts.deleteRetryMessagesBySession.run(sessionId);
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');

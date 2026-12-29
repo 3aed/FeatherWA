@@ -12,6 +12,8 @@ All notable changes to FeatherWA are documented in this file.
 
 ### Changed
 
+- Added hourly periodic storage maintenance (`pruneIdempotencyRecords`, `pruneRetryMessages`, `pruneWebhookDeliveries`) with startup execution, `unref()` timer, safe error handling, and graceful shutdown cancellation while protecting active `in_flight` idempotency operations.
+- Updated `SqliteStorageAdapter.clearAuthState(sessionId)` to atomically delete `message_retry_cache` records for the logged-out session while preserving other sessions and disconnect state.
 - Aligned all workspace packages to `0.1.0-beta.1` (`0.1.0b1` for Python SDK).
 - Emptied secrets in `.env.example` and rejected known placeholder keys at startup.
 - Bound `docker-compose.yml` host port to `127.0.0.1:3000:3000` by default.

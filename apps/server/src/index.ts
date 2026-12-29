@@ -17,6 +17,7 @@ import {
   WebhookDispatcher,
 } from '@featherwa/core';
 import { createApp } from '@featherwa/api';
+import { startStorageMaintenance } from './maintenance.js';
 
 function main(): void {
   const env = envSchema.parse(process.env);
@@ -28,12 +29,11 @@ function main(): void {
 
   const storage = new SqliteStorageAdapter(env.FEATHERWA_DB_PATH, encryptionKey);
   storage.init();
-  const pruned = storage.pruneWebhookDeliveries(
-    Date.now() - env.FEATHERWA_RETENTION_DAYS * 86_400_000,
-  );
-  if (pruned > 0) {
-    logger.info({ pruned }, 'Pruned expired webhook delivery records');
-  }
+  const maintenance = startStorageMaintenance({
+    storage,
+    retentionDays: env.FEATHERWA_RETENTION_DAYS,
+    logger,
+  });
 
   const authStore = new EncryptedAuthStore(storage, encryptionKey);
   const eventBus = new EventBus(logger);
@@ -118,6 +118,7 @@ function main(): void {
     await webhookDispatcher.stop();
     await sessionManager.shutdown();
     resourceMonitor.stop();
+    maintenance.stop();
     storage.close();
     logger.info('Shutdown complete');
     process.exit(0);
