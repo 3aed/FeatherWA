@@ -177,6 +177,15 @@ export class SqliteStorageAdapter implements StorageAdapter {
     }
   }
 
+  public getJournalMode(): string | undefined {
+    if (this.db === null) {
+      return undefined;
+    }
+    const row = this.db.prepare('PRAGMA journal_mode').get() as
+      { journal_mode: string } | undefined;
+    return row?.journal_mode;
+  }
+
   private requireReady(): { db: DatabaseSync; stmts: PreparedStatements } {
     if (this.db === null || this.stmts === null) {
       throw new Error('SqliteStorageAdapter not initialized. Call init() first.');

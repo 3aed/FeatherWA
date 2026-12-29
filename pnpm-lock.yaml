@@ -235,6 +235,15 @@ importers:
       '@eslint/js':
         specifier: ^9.19.0
         version: 9.39.5
+      '@featherwa/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@featherwa/shared':
+        specifier: workspace:*
+        version: link:packages/shared
+      '@featherwa/storage':
+        specifier: workspace:*
+        version: link:packages/storage
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5

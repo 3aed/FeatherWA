@@ -27,6 +27,9 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.19.0",
+    "@featherwa/core": "workspace:*",
+    "@featherwa/shared": "workspace:*",
+    "@featherwa/storage": "workspace:*",
     "@types/node": "^24.0.0",
     "eslint": "^9.19.0",
     "prettier": "^3.5.0",
