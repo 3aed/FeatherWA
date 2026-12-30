@@ -91,6 +91,7 @@ export const envSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   FEATHERWA_HUMAN_APPROVAL_SECRET: z.string().default(''),
+  FEATHERWA_APPROVAL_REQUIRED_API_KEYS: z.string().default(''),
   FEATHERWA_INBOUND_BUFFER_ENABLED: z
     .enum(['true', 'false'])
     .default('false')
@@ -208,6 +209,26 @@ export function parseApiKeysMap(raw: string): Map<string, string> {
     );
   }
   return map;
+}
+
+/**
+ * Lists existing API keys whose outbound requests must be human-approved.
+ * Reject unknown keys to avoid silently disabling a configured security policy.
+ */
+export function parseApprovalRequiredApiKeys(
+  raw: string,
+  apiKeys: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const restricted = new Set<string>();
+  for (const entry of raw.split(',')) {
+    const key = entry.trim();
+    if (!key) continue;
+    if (!apiKeys.has(key)) {
+      throw new ValidationError('FEATHERWA_APPROVAL_REQUIRED_API_KEYS contains an unknown API key');
+    }
+    restricted.add(key);
+  }
+  return restricted;
 }
 
 /**

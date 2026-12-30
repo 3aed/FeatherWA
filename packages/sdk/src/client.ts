@@ -3,7 +3,6 @@ import {
   type MessageReceipt,
   type OutboundMessage,
   type ProviderEvent,
-  type ResourceSnapshot,
   type SessionPublicInfo,
   type WebhookDeliveryStats,
 } from '@featherwa/shared';
@@ -58,11 +57,7 @@ export class FeatherWaClient {
 
   public static verifyWebhookSignature = verifyWebhookSignature;
 
-  public async health(): Promise<{
-    status: string;
-    uptimeSeconds: number;
-    resources: ResourceSnapshot;
-  }> {
+  public async health(): Promise<{ status: string }> {
     return this.request('GET', '/health');
   }
 

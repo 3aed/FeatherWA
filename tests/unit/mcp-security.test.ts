@@ -97,8 +97,10 @@ describe('MCP security, human approval & prompt injection isolation', () => {
       apiKeys: new Map([
         ['key-owner-a', 'owner-a'],
         ['key-owner-b', 'owner-b'],
+        ['key-owner-a-trusted', 'owner-a'],
       ]),
       humanApprovalSecret: HUMAN_APPROVAL_SECRET,
+      approvalRequiredApiKeys: new Set(['key-owner-a']),
       inboundBuffer,
     });
 
@@ -295,6 +297,54 @@ describe('MCP security, human approval & prompt injection isolation', () => {
     });
     expect((replay?.result as { isError: boolean }).isError).toBe(true);
     expect(sentMessages).toHaveLength(1);
+  });
+
+  it('enforces approval for a restricted key even on direct REST requests', async () => {
+    const client = new FeatherWaClient({ baseUrl, apiKey: 'key-owner-a' });
+    await client.createSession('sess-a');
+    storage.updateSessionStatus('sess-a', 'connected');
+
+    const send = (key: string, body: object, headers: Record<string, string> = {}) =>
+      fetch(`${baseUrl}/v1/sessions/sess-a/messages`, {
+        method: 'POST',
+        headers: { 'x-api-key': key, 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      });
+    const payload = { type: 'text', to: '15551234567', text: 'Approved text' };
+
+    expect((await send('key-owner-a', payload)).status).toBe(403);
+    expect(
+      (
+        await send('key-owner-a', payload, {
+          'x-featherwa-require-approval': 'false',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await send('key-owner-a', {
+          type: 'image',
+          to: '15551234567',
+          mediaUrl: 'https://example.com/image.png',
+          mimeType: 'image/png',
+        })
+      ).status,
+    ).toBe(403);
+    expect(sentMessages).toHaveLength(0);
+
+    const token = await issueApproval('key-owner-a', 'sess-a', payload.to, payload.text);
+    expect(
+      (
+        await send('key-owner-a', payload, {
+          'x-featherwa-approval-token': token,
+        })
+      ).status,
+    ).toBe(202);
+    expect(sentMessages).toHaveLength(1);
+
+    // Existing trusted automation continues to work, even for the same owner.
+    expect((await send('key-owner-a-trusted', payload)).status).toBe(202);
+    expect(sentMessages).toHaveLength(2);
   });
 
   it('isolates untrusted inbound messages and blocks prompt-injection-triggered sends', async () => {

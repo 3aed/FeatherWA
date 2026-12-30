@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertSafeWebhookUrl,
   parseAllowedWebhookOrigins,
+  parseApprovalRequiredApiKeys,
   parseApiKeysMap,
   parseEncryptionKey,
   ValidationError,
@@ -19,6 +20,15 @@ describe('Secure config defaults & opt-in local webhook allowlist', () => {
     expect(() => parseApiKeysMap('t1:replace-with-strong-api-key')).toThrow(ValidationError);
     expect(() => parseApiKeysMap('t1:ci-secret-key')).toThrow(ValidationError);
     expect(() => parseApiKeysMap('t1:short')).toThrow(ValidationError);
+  });
+
+  it('validates explicit per-key approval policy without changing unrestricted keys', () => {
+    const keys = parseApiKeysMap('tenant:restricted-key-1234,tenant:automation-key-1234');
+    expect([...parseApprovalRequiredApiKeys('restricted-key-1234', keys)]).toEqual([
+      'restricted-key-1234',
+    ]);
+    expect(parseApprovalRequiredApiKeys('', keys).size).toBe(0);
+    expect(() => parseApprovalRequiredApiKeys('unknown-key', keys)).toThrow(ValidationError);
   });
 
   it('enforces exact origin matching on FEATHERWA_WEBHOOK_ALLOWED_ORIGINS while blocking metadata', async () => {

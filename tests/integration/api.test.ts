@@ -148,7 +148,7 @@ describe('API & SessionManager integration (simulated provider)', () => {
     const health = await app.request('/health');
     expect(health.status).toBe(200);
     const healthJson = (await health.json()) as { status: string };
-    expect(healthJson.status).toBe('ok');
+    expect(healthJson).toEqual({ status: 'ok' });
 
     const ready = await app.request('/ready');
     expect(ready.status).toBe(200);
@@ -273,6 +273,47 @@ describe('API & SessionManager integration (simulated provider)', () => {
       headers: { 'x-api-key': 'key-tenant-1' },
     });
     expect(rateRes.status).toBe(429);
+  });
+
+  it('rate limits malformed and missing API keys before authentication, ignoring spoofed headers', async () => {
+    const logger = createLogger({ level: 'silent' });
+    const limitedApp = createApp({
+      storage,
+      sessionManager,
+      messageService: new MessageService({
+        sessionManager,
+        provider,
+        eventBus,
+        logger,
+        storage,
+      }),
+      resourceMonitor,
+      eventBus,
+      logger,
+      apiKeys,
+      preAuthRateLimitMaxRequests: 3,
+    });
+    expect((await limitedApp.request('/v1/sessions')).status).toBe(401);
+    expect(
+      (
+        await limitedApp.request('/v1/sessions', {
+          headers: { 'x-api-key': 'bad-key-1', 'x-forwarded-for': '192.0.2.1' },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await limitedApp.request('/metrics', {
+          headers: { 'x-api-key': 'bad-key-2', 'x-forwarded-for': '192.0.2.2' },
+        })
+      ).status,
+    ).toBe(401);
+    const rejected = await limitedApp.request('/v1/sessions', {
+      headers: { 'x-api-key': 'bad-key-3', 'x-forwarded-for': '192.0.2.3' },
+    });
+    expect(rejected.status).toBe(429);
+    expect(Number(rejected.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect((await limitedApp.request('/health')).status).toBe(200);
   });
 
   it('supports owner-scoped QR, pairing code, idempotent send, and logout', async () => {

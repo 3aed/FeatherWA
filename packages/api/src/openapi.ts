@@ -111,7 +111,7 @@ export function getOpenApiSpec(): Record<string, unknown> {
         get: {
           summary: 'Health check',
           security: [],
-          responses: { '200': { description: 'Server health and resource snapshot' } },
+          responses: { '200': { description: 'Minimal public liveness status' } },
         },
       },
       '/ready': {

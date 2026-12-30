@@ -1,4 +1,4 @@
-import { Hono, type MiddlewareHandler } from 'hono';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import {
   assertSafeWebhookUrl,
@@ -28,6 +28,7 @@ import { getOpenApiSpec } from './openapi.js';
 
 export interface AppVariables {
   ownerId: string;
+  requiresHumanApproval: boolean;
 }
 
 export interface ApiDependencies {
@@ -38,6 +39,8 @@ export interface ApiDependencies {
   readonly eventBus: EventBus;
   readonly logger: Logger;
   readonly apiKeys: ReadonlyMap<string, string>;
+  readonly approvalRequiredApiKeys?: ReadonlySet<string>;
+  readonly preAuthRateLimitMaxRequests?: number;
   readonly maxBodyBytes?: number;
   readonly rateLimitMaxRequests?: number;
   readonly rateLimitWindowMs?: number;
@@ -51,6 +54,7 @@ export interface ApiDependencies {
 
 function createAuthMiddleware(
   apiKeys: ReadonlyMap<string, string>,
+  approvalRequiredApiKeys: ReadonlySet<string>,
 ): MiddlewareHandler<{ Variables: AppVariables }> {
   return async (c, next) => {
     const authHeader = c.req.header('authorization');
@@ -68,9 +72,11 @@ function createAuthMiddleware(
     }
 
     let matchedOwner: string | undefined;
+    let requiresHumanApproval = false;
     for (const [validKey, ownerId] of apiKeys.entries()) {
       if (constantTimeEqual(token, validKey)) {
         matchedOwner = ownerId;
+        requiresHumanApproval = approvalRequiredApiKeys.has(validKey);
       }
     }
 
@@ -79,6 +85,7 @@ function createAuthMiddleware(
     }
 
     c.set('ownerId', matchedOwner);
+    c.set('requiresHumanApproval', requiresHumanApproval);
     await next();
   };
 }
@@ -86,11 +93,12 @@ function createAuthMiddleware(
 function createRateLimitMiddleware(
   maxRequests: number,
   windowMs: number,
+  keyFor: (c: Context<{ Variables: AppVariables }>) => string = (c) => c.get('ownerId'),
 ): MiddlewareHandler<{ Variables: AppVariables }> {
   const buckets = new BoundedLruCache<string, { count: number; resetAt: number }>(10_000, windowMs);
 
   return async (c, next) => {
-    const key = c.get('ownerId');
+    const key = keyFor(c);
     const now = Date.now();
     const current = buckets.get(key);
 
@@ -121,6 +129,22 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
   const enableDocsUi = deps.enableDocsUi ?? false;
   const humanApprovalSecret = deps.humanApprovalSecret?.trim() ?? '';
   const approvalStore = deps.humanApprovalStore ?? new HumanApprovalStore();
+  const restrictedKeys = deps.approvalRequiredApiKeys ?? new Set<string>();
+  for (const key of restrictedKeys) {
+    if (!deps.apiKeys.has(key)) {
+      throw new Error('Unknown approval-restricted API key');
+    }
+  }
+  const auth = createAuthMiddleware(deps.apiKeys, restrictedKeys);
+  const preAuthLimit = createRateLimitMiddleware(
+    deps.preAuthRateLimitMaxRequests ?? 600,
+    rateLimitWindowMs,
+    (c) => {
+      // Use the actual Node adapter socket, never caller-controlled forwarded headers.
+      const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
+      return env?.incoming?.socket?.remoteAddress ?? 'unknown-peer';
+    },
+  );
   const activeSseByOwner = new Map<string, number>();
 
   app.onError((err, c) => {
@@ -150,11 +174,7 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
   });
 
   app.get('/health', (c) => {
-    return c.json({
-      status: 'ok',
-      uptimeSeconds: Math.floor(process.uptime()),
-      resources: deps.resourceMonitor.snapshot(),
-    });
+    return c.json({ status: 'ok' });
   });
 
   app.get('/ready', (c) => {
@@ -165,7 +185,7 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     return c.json({ status: 'ready', storage: 'ok' });
   });
 
-  app.get('/metrics', createAuthMiddleware(deps.apiKeys), (c) => {
+  app.get('/metrics', preAuthLimit, auth, (c) => {
     const s = deps.resourceMonitor.snapshot();
     const lines = [
       '# HELP featherwa_process_rss_bytes Process resident set size in bytes',
@@ -251,6 +271,7 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
   }
 
   const v1 = new Hono<{ Variables: AppVariables }>();
+  v1.use('*', preAuthLimit);
   v1.use('*', async (c, next) => {
     const contentLength = c.req.header('content-length');
     if (contentLength !== undefined) {
@@ -265,7 +286,7 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     await next();
     return;
   });
-  v1.use('*', createAuthMiddleware(deps.apiKeys));
+  v1.use('*', auth);
   v1.use('*', createRateLimitMiddleware(rateLimitMaxRequests, rateLimitWindowMs));
 
   v1.post('/sessions', async (c) => {
@@ -469,7 +490,8 @@ export function createApp(deps: ApiDependencies): Hono<{ Variables: AppVariables
     const ownerId = c.get('ownerId');
     const sessionId = c.req.param('id');
     const body = await parseJsonBody(c.req.raw, maxBodyBytes);
-    const requireApproval = c.req.header('x-featherwa-require-approval') === 'true';
+    const requireApproval =
+      c.get('requiresHumanApproval') || c.req.header('x-featherwa-require-approval') === 'true';
     const approvalToken = c.req.header('x-featherwa-approval-token') ?? '';
 
     if (requireApproval || approvalToken.length > 0) {
