@@ -13,7 +13,11 @@ if (apiKey.length === 0) {
 }
 
 const client = new FeatherWaClient({ baseUrl, apiKey });
-const handler = new FeatherWaMcpHandler(client);
+const handler = new FeatherWaMcpHandler(client, {
+  enableSend: process.env['FEATHERWA_MCP_ENABLE_SEND'] === 'true',
+  enableInbound: process.env['FEATHERWA_MCP_ENABLE_INBOUND'] === 'true',
+  enableSessionManagement: process.env['FEATHERWA_MCP_ENABLE_SESSION_MANAGEMENT'] === 'true',
+});
 
 const rl = createInterface({ input: stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {

@@ -120,7 +120,7 @@ describe('TypeScript SDK, MCP Server & Optional Dashboard', () => {
     await expect(badClient.listSessions()).rejects.toThrow(FeatherWaApiError);
   });
 
-  it('enforces MCP explicit confirmation and consent before sending messages', async () => {
+  it('enforces MCP read-only defaults and fails closed on send_message without server-issued approval', async () => {
     const client = new FeatherWaClient({ baseUrl, apiKey: 'sdk-key' });
     await client.createSession('mcp-s1');
     storage.updateSessionStatus('mcp-s1', 'connected');
@@ -131,33 +131,22 @@ describe('TypeScript SDK, MCP Server & Optional Dashboard', () => {
       'featherwa-mcp',
     );
 
+    const listToolsRes = await mcp.handleRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    const toolNames = (listToolsRes?.result as { tools: Array<{ name: string }> }).tools.map(
+      (t) => t.name,
+    );
+    expect(toolNames).toEqual(['list_sessions', 'get_session_status', 'get_webhook_stats']);
+
     const listRes = await mcp.handleRequest({
       jsonrpc: '2.0',
-      id: 2,
+      id: 3,
       method: 'tools/call',
       params: { name: 'list_sessions', arguments: {} },
     });
     expect((listRes?.result as { isError: boolean }).isError).toBe(false);
 
-    // Must reject send_message without confirm=true and consentConfirmed=true
-    const unconfirmed = await mcp.handleRequest({
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: {
-        name: 'send_message',
-        arguments: {
-          sessionId: 'mcp-s1',
-          to: '15551234567',
-          text: 'Blocked',
-          confirm: false,
-          consentConfirmed: true,
-        },
-      },
-    });
-    expect((unconfirmed?.result as { isError: boolean }).isError).toBe(true);
-
-    const confirmed = await mcp.handleRequest({
+    // Must reject send_message when disabled on default read-only MCP server
+    const disabledSend = await mcp.handleRequest({
       jsonrpc: '2.0',
       id: 4,
       method: 'tools/call',
@@ -166,13 +155,12 @@ describe('TypeScript SDK, MCP Server & Optional Dashboard', () => {
         arguments: {
           sessionId: 'mcp-s1',
           to: '15551234567',
-          text: 'Approved',
-          confirm: true,
-          consentConfirmed: true,
+          text: 'Blocked',
+          approvalToken: 'nonexistent-token-123456',
         },
       },
     });
-    expect((confirmed?.result as { isError: boolean }).isError).toBe(false);
+    expect((disabledSend?.result as { isError: boolean }).isError).toBe(true);
   });
 
   it('serves optional Dashboard static assets with strict CSP', async () => {
