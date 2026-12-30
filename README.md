@@ -68,7 +68,6 @@ Thanks to everyone who has contributed to FeatherWA!
 
 [![Contributors](https://contrib.rocks/image?repo=3aed/FeatherWA)](https://github.com/3aed/FeatherWA/graphs/contributors)
 
-
 ## License
 
 [MIT](LICENSE)
