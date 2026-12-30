@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  BoundedQueue,
   computeHmacSha256,
   safeHttpRequest,
   type Logger,
@@ -24,7 +23,9 @@ export interface WebhookDispatcherOptions {
   readonly logger: Logger;
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
+  /** @deprecated Durable SQLite backlog replaces the in-memory queue. Retained as a cap on in-flight work. */
   readonly maxQueueSize?: number;
+  readonly maxConcurrency?: number;
   readonly maxPendingPerSession?: number;
   readonly maxRetryTimers?: number;
   readonly recoveryIntervalMs?: number;
@@ -59,12 +60,13 @@ export class WebhookDispatcher {
   private readonly maxRetryTimers: number;
   private readonly recoveryIntervalMs: number;
   private readonly httpDeliver: WebhookHttpDeliverFn;
-  private readonly queue: BoundedQueue<WebhookDeliveryRecord>;
+  private readonly maxConcurrency: number;
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private droppedCount = 0;
   private readonly retryTimers = new Set<NodeJS.Timeout>();
   private recoveryTimer: NodeJS.Timeout | null = null;
   private readonly unsubscribe: () => void;
-  private processing = false;
-  private drainPromise: Promise<void> | null = null;
+  private abandonInFlight = false;
   private stopped = false;
 
   constructor(options: WebhookDispatcherOptions) {
@@ -76,10 +78,11 @@ export class WebhookDispatcher {
     this.maxRetryTimers = options.maxRetryTimers ?? 1_000;
     this.recoveryIntervalMs = options.recoveryIntervalMs ?? 5_000;
     this.httpDeliver = options.httpDeliver ?? createDefaultHttpDeliver(options.allowedOrigins);
-    this.queue = new BoundedQueue<WebhookDeliveryRecord>(
-      options.maxQueueSize ?? 1_000,
-      'drop-oldest',
-    );
+    const concurrency = Math.min(options.maxConcurrency ?? 4, options.maxQueueSize ?? 1_000);
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 64) {
+      throw new RangeError('Webhook maxConcurrency must be between 1 and 64');
+    }
+    this.maxConcurrency = concurrency;
 
     this.unsubscribe = options.eventBus.subscribe('*', (event) => {
       this.enqueue(event);
@@ -87,7 +90,7 @@ export class WebhookDispatcher {
   }
 
   public get pendingCount(): number {
-    return this.queue.size;
+    return this.storage.getWebhookPendingCount();
   }
 
   public getStats(): {
@@ -96,15 +99,15 @@ export class WebhookDispatcher {
     activeRetryTimers: number;
   } {
     return {
-      pendingCount: this.queue.size,
-      droppedCount: this.queue.droppedCount,
+      pendingCount: this.pendingCount,
+      droppedCount: this.droppedCount,
       activeRetryTimers: this.retryTimers.size,
     };
   }
 
   /**
    * Starts bounded periodic recovery for due deliveries, future-dated retries
-   * after restart, and any persisted events stranded by in-memory queue caps.
+   * after restart, and durable events waiting for a free delivery slot.
    */
   public startPeriodicRecovery(): void {
     if (this.recoveryTimer !== null || this.stopped) {
@@ -112,7 +115,11 @@ export class WebhookDispatcher {
     }
     this.recoveryTimer = setInterval(() => {
       if (!this.stopped) {
-        this.recoverPending(50);
+        try {
+          this.recoverPending(50);
+        } catch (err) {
+          this.logger.error({ err }, 'Periodic webhook recovery failed');
+        }
       }
     }, this.recoveryIntervalMs);
     this.recoveryTimer.unref();
@@ -123,12 +130,30 @@ export class WebhookDispatcher {
    */
   public recoverPending(limit = 100): number {
     if (this.stopped) return 0;
-    const due = this.storage.claimDueWebhookDeliveries(Date.now(), limit);
+    const available = Math.min(limit, this.maxConcurrency - this.inFlight.size);
+    if (available <= 0) return 0;
+    // Claim only work that can begin immediately: one due delivery per session.
+    // SQLite is the durable queue; do not lease an in-memory backlog.
+    const due = this.storage.claimDueWebhookDeliveries(Date.now(), available, 60_000, [
+      ...this.inFlight.keys(),
+    ]);
     for (const record of due) {
-      this.queue.push(record);
-    }
-    if (due.length > 0) {
-      void this.drain();
+      const task = Promise.resolve()
+        .then(() => this.deliver(record))
+        .catch((err: unknown) => {
+          this.logger.error({ err, eventId: record.eventId }, 'Webhook delivery worker failed');
+        })
+        .finally(() => {
+          this.inFlight.delete(record.sessionId);
+          if (!this.stopped) {
+            try {
+              this.recoverPending();
+            } catch (err) {
+              this.logger.error({ err }, 'Webhook recovery failed; will retry periodically');
+            }
+          }
+        });
+      this.inFlight.set(record.sessionId, task);
     }
     return due.length;
   }
@@ -144,13 +169,22 @@ export class WebhookDispatcher {
       clearTimeout(timer);
     }
     this.retryTimers.clear();
-    this.queue.clear();
 
-    if (this.drainPromise !== null) {
-      await Promise.race([
-        this.drainPromise,
-        new Promise<void>((resolve) => setTimeout(resolve, drainTimeoutMs)),
-      ]);
+    if (this.inFlight.size > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled([...this.inFlight.values()]),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, drainTimeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        // If the deadline expired the outstanding leases remain recoverable on restart.
+        // Late HTTP completions must not access storage after the caller closes it.
+        this.abandonInFlight = true;
+      }
     }
   }
 
@@ -166,6 +200,7 @@ export class WebhookDispatcher {
 
     const stats = this.storage.getWebhookStats(event.sessionId);
     if (stats.pending >= this.maxPendingPerSession) {
+      this.droppedCount += 1;
       this.logger.warn(
         { sessionId: event.sessionId, pending: stats.pending },
         'Per-session durable webhook queue full; dropping event',
@@ -194,34 +229,11 @@ export class WebhookDispatcher {
       nextAttemptAt: Date.now(),
     });
 
-    // Claim atomically and dispatch if in-memory queue has capacity;
-    // if queue is full, periodic recovery will claim it from SQLite later.
-    if (this.queue.size < this.queue.maxCapacity) {
-      this.recoverPending(1);
-    }
-  }
-
-  private drain(): Promise<void> {
-    if (this.processing || this.stopped) {
-      return this.drainPromise ?? Promise.resolve();
-    }
-    this.processing = true;
-    this.drainPromise = (async () => {
-      try {
-        while (!this.stopped && this.queue.size > 0) {
-          const item = this.queue.shift();
-          if (item === undefined) break;
-          await this.deliver(item);
-        }
-      } finally {
-        this.processing = false;
-        this.drainPromise = null;
-      }
-    })();
-    return this.drainPromise;
+    this.recoverPending();
   }
 
   private async deliver(item: WebhookDeliveryRecord): Promise<void> {
+    if (this.abandonInFlight) return;
     // Re-check current webhook config to honor disablement and secret rotation
     const currentWebhook = this.storage.getWebhook(item.sessionId);
     if (currentWebhook === undefined || !currentWebhook.enabled) {
@@ -253,31 +265,37 @@ export class WebhookDispatcher {
         this.timeoutMs,
       );
 
+      if (this.abandonInFlight) return;
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw new Error(`Webhook HTTP ${response.statusCode}`);
       }
       this.storage.markWebhookDelivered(item.id);
     } catch (err) {
+      if (this.abandonInFlight) return;
       const errMsg = err instanceof Error ? err.message : String(err);
       const nextAttemptCount = item.attemptCount + 1;
 
-      if (
-        nextAttemptCount <= this.maxRetries &&
-        !this.stopped &&
-        this.retryTimers.size < this.maxRetryTimers
-      ) {
+      if (nextAttemptCount <= this.maxRetries) {
         const delayMs = Math.min(15_000, 500 * Math.pow(2, item.attemptCount));
         const nextAttemptAt = Date.now() + delayMs;
         this.storage.scheduleWebhookRetry(item.id, nextAttemptCount, nextAttemptAt, errMsg);
 
-        const retryTimer = setTimeout(() => {
-          this.retryTimers.delete(retryTimer);
-          if (!this.stopped) {
-            this.recoverPending(10);
-          }
-        }, delayMs);
-        retryTimer.unref();
-        this.retryTimers.add(retryTimer);
+        // Even at timer capacity or during shutdown, persist the retry for periodic
+        // recovery rather than prematurely dead-lettering it.
+        if (!this.stopped && this.retryTimers.size < this.maxRetryTimers) {
+          const retryTimer = setTimeout(() => {
+            this.retryTimers.delete(retryTimer);
+            if (!this.stopped) {
+              try {
+                this.recoverPending();
+              } catch (err) {
+                this.logger.error({ err }, 'Webhook retry recovery failed');
+              }
+            }
+          }, delayMs);
+          retryTimer.unref();
+          this.retryTimers.add(retryTimer);
+        }
       } else {
         this.storage.markWebhookDeadLetter(item.id, nextAttemptCount, errMsg);
         this.logger.warn(

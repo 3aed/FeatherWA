@@ -93,7 +93,9 @@ export interface StorageAdapter {
     nowMs: number,
     limit: number,
     leaseMs?: number,
+    excludedSessionIds?: readonly string[],
   ): WebhookDeliveryRecord[];
+  getWebhookPendingCount(): number;
   markWebhookDelivered(id: string): void;
   scheduleWebhookRetry(
     id: string,

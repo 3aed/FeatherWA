@@ -97,8 +97,10 @@ describe('MCP security, human approval & prompt injection isolation', () => {
       apiKeys: new Map([
         ['key-owner-a', 'owner-a'],
         ['key-owner-b', 'owner-b'],
+        ['key-owner-a-trusted', 'owner-a'],
       ]),
       humanApprovalSecret: HUMAN_APPROVAL_SECRET,
+      approvalRequiredApiKeys: new Set(['key-owner-a']),
       inboundBuffer,
     });
 
@@ -297,6 +299,102 @@ describe('MCP security, human approval & prompt injection isolation', () => {
     expect(sentMessages).toHaveLength(1);
   });
 
+  it('enforces approval for a restricted key even on direct REST requests', async () => {
+    const client = new FeatherWaClient({ baseUrl, apiKey: 'key-owner-a' });
+    await client.createSession('sess-a');
+    storage.updateSessionStatus('sess-a', 'connected');
+
+    const send = (key: string, body: object, headers: Record<string, string> = {}) =>
+      fetch(`${baseUrl}/v1/sessions/sess-a/messages`, {
+        method: 'POST',
+        headers: { 'x-api-key': key, 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      });
+    const payload = { type: 'text', to: '15551234567', text: 'Approved text' };
+
+    expect((await send('key-owner-a', payload)).status).toBe(403);
+    expect(
+      (
+        await send('key-owner-a', payload, {
+          'x-featherwa-require-approval': 'false',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await send('key-owner-a', {
+          type: 'image',
+          to: '15551234567',
+          mediaUrl: 'https://example.com/image.png',
+          mimeType: 'image/png',
+        })
+      ).status,
+    ).toBe(403);
+    expect(sentMessages).toHaveLength(0);
+
+    const token = await issueApproval('key-owner-a', 'sess-a', payload.to, payload.text);
+    expect(
+      (
+        await send('key-owner-a', payload, {
+          'x-featherwa-approval-token': token,
+        })
+      ).status,
+    ).toBe(202);
+    expect(sentMessages).toHaveLength(1);
+
+    // Existing trusted automation continues to work, even for the same owner.
+    expect((await send('key-owner-a-trusted', payload)).status).toBe(202);
+    expect(sentMessages).toHaveLength(2);
+  });
+
+  it('denies restricted keys destructive and webhook mutations on REST, without changing session state', async () => {
+    const restricted = new FeatherWaClient({ baseUrl, apiKey: 'key-owner-a' });
+    await restricted.createSession('sess-agent');
+    storage.updateSessionStatus('sess-agent', 'connected');
+    storage.upsertWebhook({
+      sessionId: 'sess-agent',
+      url: 'https://example.com/original',
+      secret: 'original-secret-at-least-16',
+      events: ['*'],
+      enabled: true,
+    });
+
+    const call = (key: string, method: string, path: string, body?: object) =>
+      fetch(`${baseUrl}/v1/sessions/sess-agent${path}`, {
+        method,
+        headers: { 'x-api-key': key, 'content-type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    const update = {
+      url: 'https://example.com/changed',
+      secret: 'changed-secret-at-least-16',
+      events: ['*'],
+      enabled: true,
+    };
+    for (const [method, path, body] of [
+      ['PUT', '/webhook', update],
+      ['DELETE', '/webhook', undefined],
+      ['POST', '/disconnect', undefined],
+      ['POST', '/logout', undefined],
+      ['DELETE', '', undefined],
+    ] as const) {
+      const denied = await call('key-owner-a', method, path, body);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toHaveProperty('error.code', 'RESTRICTED_API_KEY');
+    }
+    expect(storage.getSession('sess-agent')?.status).toBe('connected');
+    expect(storage.getWebhook('sess-agent')?.url).toBe('https://example.com/original');
+    expect((await call('key-owner-a', 'GET', '/webhook/stats')).status).toBe(200);
+    expect((await call('key-owner-a-trusted', 'DELETE', '/webhook')).status).toBe(200);
+    expect(storage.getWebhook('sess-agent')).toBeUndefined();
+    expect((await call('key-owner-a-trusted', 'POST', '/disconnect')).status).toBe(200);
+    // The mock provider does not emit connected events; restore the valid logout source state.
+    storage.updateSessionStatus('sess-agent', 'connected');
+    expect((await call('key-owner-a-trusted', 'POST', '/logout')).status).toBe(200);
+    expect((await call('key-owner-a-trusted', 'DELETE', '')).status).toBe(200);
+    expect(storage.getSession('sess-agent')).toBeUndefined();
+  });
+
   it('isolates untrusted inbound messages and blocks prompt-injection-triggered sends', async () => {
     const clientA = new FeatherWaClient({ baseUrl, apiKey: 'key-owner-a' });
     await clientA.createSession('sess-a');
@@ -430,7 +528,16 @@ describe('MCP security, human approval & prompt injection isolation', () => {
       method: 'tools/call',
       params: { name: 'disconnect_session', arguments: { sessionId: 'mcp-managed-1' } },
     });
-    expect((disconnectRes?.result as { isError: boolean }).isError).toBe(false);
+    expect((disconnectRes?.result as { isError: boolean }).isError).toBe(true);
+    const trusted = new FeatherWaClient({ baseUrl, apiKey: 'key-owner-a-trusted' });
+    const trustedMcp = new FeatherWaMcpHandler(trusted, { enableSessionManagement: true });
+    const trustedDisconnect = await trustedMcp.handleRequest({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'disconnect_session', arguments: { sessionId: 'mcp-managed-1' } },
+    });
+    expect((trustedDisconnect?.result as { isError: boolean }).isError).toBe(false);
   });
 
   it('ships portable MCP config and interoperates over real STDIO JSON-RPC', async () => {

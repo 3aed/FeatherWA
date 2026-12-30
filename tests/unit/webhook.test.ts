@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computeHmacSha256,
   createLogger,
@@ -118,6 +118,158 @@ describe('Durable WebhookDispatcher, replay protection, retries & DLQ', () => {
 
     expect(deliveredEnvelopes).toHaveLength(1);
     expect(storage.getWebhookStats('wh-sess').delivered).toBe(1);
+  });
+
+  it('isolates a stalled session, caps global concurrency, and serializes each session', async () => {
+    const logger = createLogger({ level: 'silent' });
+    storage = new SqliteStorageAdapter(':memory:');
+    storage.init();
+    const eventBus = new EventBus(logger);
+    const sessions = ['slow', 'fast-1', 'fast-2', 'fast-3'];
+    for (const id of sessions) {
+      storage.createSession({ id, ownerId: id, status: 'connected' });
+      storage.upsertWebhook({
+        sessionId: id,
+        url: `https://example.com/${id}`,
+        secret: 'webhook-secret-at-least-16-chars',
+        events: ['*'],
+        enabled: true,
+      });
+    }
+
+    const started: string[] = [];
+    const running = new Set<string>();
+    let peak = 0;
+    let releaseSlow: (() => void) | undefined;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+
+    dispatcher = new WebhookDispatcher({
+      storage,
+      eventBus,
+      logger,
+      maxConcurrency: 2,
+      httpDeliver: async (_url, _headers, body) => {
+        const { sessionId } = JSON.parse(body) as WebhookEventEnvelope;
+        expect(running.has(sessionId)).toBe(false);
+        running.add(sessionId);
+        peak = Math.max(peak, running.size);
+        started.push(sessionId);
+        try {
+          if (sessionId === 'slow') await slowGate;
+          else await new Promise((resolve) => setTimeout(resolve, 10));
+          return { statusCode: 200 };
+        } finally {
+          running.delete(sessionId);
+        }
+      },
+    });
+
+    const emit = (sessionId: string) =>
+      eventBus.emit({
+        type: 'session.status',
+        sessionId,
+        status: 'connected',
+        previousStatus: 'connecting',
+        timestamp: Date.now(),
+      });
+    // Many events from one blocked session must not reserve every worker.
+    for (let i = 0; i < 8; i++) emit('slow');
+    for (const id of sessions.slice(1)) emit(id);
+
+    try {
+      await vi.waitFor(() => {
+        for (const id of sessions.slice(1)) expect(storage.getWebhookStats(id).delivered).toBe(1);
+      });
+      expect(started.filter((id) => id === 'slow')).toHaveLength(1);
+      expect(storage.getWebhookStats('slow').pending).toBe(8);
+      expect(dispatcher.pendingCount).toBe(8);
+      expect(peak).toBe(2);
+    } finally {
+      releaseSlow?.();
+    }
+
+    await vi.waitFor(() => expect(storage.getWebhookStats('slow').delivered).toBe(8));
+    expect(dispatcher.pendingCount).toBe(0);
+    expect(peak).toBeLessThanOrEqual(2);
+  });
+
+  it('claims one due event per available session and recovers expired leases', () => {
+    storage = new SqliteStorageAdapter(':memory:');
+    storage.init();
+    const now = Date.now();
+    for (const id of ['lease-a', 'lease-b', 'lease-c']) {
+      storage.createSession({ id, ownerId: id, status: 'connected' });
+      for (let i = 0; i < 2; i++) {
+        storage.enqueueWebhookDelivery({
+          id: `${id}-${i}`,
+          sessionId: id,
+          eventId: `event-${id}-${i}`,
+          eventType: 'session.status',
+          payloadJson: '{}',
+          url: 'https://example.com/webhook',
+          secret: 'webhook-secret-at-least-16-chars',
+          nextAttemptAt: now - 1,
+        });
+      }
+    }
+
+    const first = storage.claimDueWebhookDeliveries(now, 2, 100);
+    expect(first.map((item) => item.sessionId)).toEqual(['lease-a', 'lease-b']);
+    const second = storage.claimDueWebhookDeliveries(now + 1, 10, 100);
+    expect(second.map((item) => item.sessionId)).toEqual(['lease-c']);
+    expect(storage.claimDueWebhookDeliveries(now + 2, 10, 100)).toHaveLength(0);
+    expect(storage.getWebhookPendingCount()).toBe(6);
+
+    const recovered = storage.claimDueWebhookDeliveries(now + 101, 10, 100, ['lease-a']);
+    expect(recovered.map((item) => item.sessionId)).toEqual(['lease-b', 'lease-c']);
+    expect(recovered.map((item) => item.id)).toEqual(['lease-b-0', 'lease-c-0']);
+  });
+
+  it('leaves timed-out shutdown work leased for recovery and ignores late HTTP completion', async () => {
+    const logger = createLogger({ level: 'silent' });
+    storage = new SqliteStorageAdapter(':memory:');
+    storage.init();
+    storage.createSession({ id: 'shutdown-webhook', ownerId: 'owner-1', status: 'connected' });
+    storage.upsertWebhook({
+      sessionId: 'shutdown-webhook',
+      url: 'https://example.com/webhook',
+      secret: 'webhook-secret-at-least-16-chars',
+      events: ['*'],
+      enabled: true,
+    });
+    const eventBus = new EventBus(logger);
+    let finish: (() => void) | undefined;
+    let started = false;
+    dispatcher = new WebhookDispatcher({
+      storage,
+      eventBus,
+      logger,
+      httpDeliver: async () => {
+        started = true;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return { statusCode: 200 };
+      },
+    });
+    eventBus.emit({
+      type: 'session.status',
+      sessionId: 'shutdown-webhook',
+      status: 'connected',
+      previousStatus: 'connecting',
+      timestamp: Date.now(),
+    });
+    await vi.waitFor(() => expect(started).toBe(true));
+    await dispatcher.stop(1);
+    finish?.();
+    // Flush the asynchronous delivery continuation.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(storage.getWebhookStats('shutdown-webhook').pending).toBe(1);
+    expect(storage.getWebhookStats('shutdown-webhook').delivered).toBe(0);
+    const recovered = storage.claimDueWebhookDeliveries(Date.now() + 60_001, 1);
+    expect(recovered).toHaveLength(1);
   });
 
   it('honors webhook disablement and secret rotation on pending deliveries', async () => {

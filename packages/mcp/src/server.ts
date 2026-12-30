@@ -143,7 +143,7 @@ const SESSION_MANAGEMENT_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'disconnect_session',
     description:
-      'Disconnect an authorized WhatsApp session while preserving credentials (requires manual client approval).',
+      'Disconnect an authorized WhatsApp session while preserving credentials (requires manual client approval and an unrestricted trusted operator key; restricted agents are denied).',
     inputSchema: {
       type: 'object',
       required: ['sessionId'],

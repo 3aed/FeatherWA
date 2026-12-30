@@ -3,6 +3,7 @@ import {
   createLogger,
   envSchema,
   parseAllowedWebhookOrigins,
+  parseApprovalRequiredApiKeys,
   parseApiKeysMap,
   parseEncryptionKey,
 } from '@featherwa/shared';
@@ -24,6 +25,15 @@ function main(): void {
   const env = envSchema.parse(process.env);
   const encryptionKey = parseEncryptionKey(env.FEATHERWA_ENCRYPTION_KEY);
   const apiKeys = parseApiKeysMap(env.FEATHERWA_API_KEYS);
+  const approvalRequiredApiKeys = parseApprovalRequiredApiKeys(
+    env.FEATHERWA_APPROVAL_REQUIRED_API_KEYS,
+    apiKeys,
+  );
+  if (approvalRequiredApiKeys.size > 0 && env.FEATHERWA_HUMAN_APPROVAL_SECRET.trim().length < 32) {
+    throw new Error(
+      'Approval-restricted API keys require a human approval secret of at least 32 characters',
+    );
+  }
   const allowedWebhookOrigins = parseAllowedWebhookOrigins(env.FEATHERWA_WEBHOOK_ALLOWED_ORIGINS);
 
   const logger = createLogger({ level: env.LOG_LEVEL, name: 'featherwa-server' });
@@ -64,6 +74,7 @@ function main(): void {
     logger,
     timeoutMs: env.FEATHERWA_WEBHOOK_TIMEOUT_MS,
     maxRetries: env.FEATHERWA_WEBHOOK_MAX_RETRIES,
+    maxConcurrency: env.FEATHERWA_WEBHOOK_MAX_CONCURRENCY,
     allowedOrigins: allowedWebhookOrigins,
   });
 
@@ -94,6 +105,7 @@ function main(): void {
     eventBus,
     logger,
     apiKeys,
+    approvalRequiredApiKeys,
     enableDocsUi: env.FEATHERWA_ENABLE_DOCS_UI,
     allowedWebhookOrigins,
     ...(env.FEATHERWA_HUMAN_APPROVAL_SECRET.length > 0

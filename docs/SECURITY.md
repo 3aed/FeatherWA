@@ -2,7 +2,7 @@
 
 ## 1. Authentication & Authorization
 
-- **API Key Authentication**: All `/v1/*` routes and `/metrics` require a valid API key via `Authorization: Bearer <key>` or `X-API-Key: <key>`. Keys are compared using SHA-256 + `crypto.timingSafeEqual` (`constantTimeEqual`).
+- **API Key Authentication**: Protected `/v1/*` routes and `/metrics` require a valid API key via `Authorization: Bearer <key>` or `X-API-Key: <key>`. Keys are compared using SHA-256 + `crypto.timingSafeEqual` (`constantTimeEqual`).
 - **Session Ownership Isolation**: Every API key maps to an `ownerId`. All session reads, connections, disconnections, deletions, message sends, and webhook updates verify `session.ownerId === caller.ownerId` (returning `403 Forbidden` on mismatch).
 
 ## 2. Cryptographic Protection of Credentials
@@ -21,7 +21,8 @@
 ## 4. Input Validation, Request Limits, Rate Limiting & Log Redaction
 
 - All environment variables and HTTP payloads are validated with Zod (`4.6.7`).
-- `/v1/*` routes enforce a 64 KB default request body size limit (`413 Payload Too Large`) and bounded per-owner rate limiting (`429 Too Many Requests`).
+- Protected `/v1/*` routes enforce a 64 KB default request body size limit (`413 Payload Too Large`) and bounded per-owner rate limiting (`429 Too Many Requests`). A separate failed-authentication limiter protects these routes and `/metrics` (600 failed API-key attempts/minute per transport peer by default). It ignores untrusted forwarding headers and never charges or rejects valid credentials based on that budget. Authentication must still compare credentials; use edge rate limits for volumetric traffic.
+- Public `/health` only returns `{"status":"ok"}`; resource metrics require authentication at `/metrics`.
 - Pino is configured with automatic redaction for `apiKey`, `x-api-key`, `token`, `qr`, `encryptionKey`, `secret`, `webhookSecret`, `authorization`, `headers.cookie`, `creds`, `keys`, `noiseKey`, and `signedIdentityKey`.
 
 ## 5. Dependency Security Audit
@@ -49,6 +50,7 @@
 
 - **Read-Only by Default**: `@featherwa/mcp` only exposes `list_sessions`, `get_session_status`, and `get_webhook_stats` by default. `get_recent_inbound_messages` (`FEATHERWA_MCP_ENABLE_INBOUND=true`), session lifecycle tools (`FEATHERWA_MCP_ENABLE_SESSION_MANAGEMENT=true`), and `send_message` (`FEATHERWA_MCP_ENABLE_SEND=true`) are disabled unless explicitly enabled by the administrator.
 - **Server-Enforced Human Approval**: Model-controlled Boolean flags (`confirm`, `consentConfirmed`) do not prove human authorization and are not used. When `send_message` is invoked via MCP, the server requires a short-lived, single-use `approvalToken` bound to `(ownerId, sessionId, normalizedRecipient, sha256(text))`. Tokens can only be minted via `POST /v1/human-approvals` with the administrator-held `FEATHERWA_HUMAN_APPROVAL_SECRET` (never supplied to the MCP process), preventing the model from approving its own requests. Missing, expired, replayed, or payload-mismatched tokens fail closed.
+- **Per-key approval policy**: List the dedicated agent API key in server-only `FEATHERWA_APPROVAL_REQUIRED_API_KEYS` (comma-separated existing keys). This forces approval even for direct REST requests and cannot be disabled by client headers. Restricted keys fail closed for media sends until media authorization is supported. They cannot configure or delete webhooks, disconnect, log out, or delete sessions, even via direct REST; those operations require an unrestricted operator key. Existing read, create, and connect operations remain available. Unrestricted keys remain available for trusted automation. Keep unrestricted keys and the approval secret out of agent environments. The secret authenticates a trusted approval interface; it does not by itself establish that a human clicked approve.
 - **Manual Client Approval**: MCP hosts must require manual user approval for `send_message` and session-mutating tools; never configure `send_message` for auto-approval.
 - **Prompt Injection Isolation**: When `FEATHERWA_INBOUND_BUFFER_ENABLED=true` and `FEATHERWA_MCP_ENABLE_INBOUND=true` are enabled, `get_recent_inbound_messages` wraps external text under `untrustedContent` with `trustLevel: "untrusted_external_data"` and a clear warning. Inbound message content is never interpreted as authorization and cannot trigger outbound sends without a separate human-issued `approvalToken`.
 - **No Pairing Secrets in MCP**: QR codes, pairing codes, Signal keys, and auth credentials are never exposed through MCP tools; pairing must be performed through the trusted Dashboard or local console.

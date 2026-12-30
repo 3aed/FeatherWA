@@ -20,15 +20,29 @@ async function api(path, options = {}) {
 
 async function refreshHealth() {
   try {
-    const h = await api('/health');
-    const r = h.resources;
-    document.getElementById('mRss').textContent = (r.rssBytes / 1048576).toFixed(1) + ' MB';
-    document.getElementById('mHeap').textContent = (r.heapUsedBytes / 1048576).toFixed(1) + ' MB';
-    document.getElementById('mLag').textContent = r.eventLoopLagMs + ' ms';
+    const res = await fetch('/api/metrics', { headers: { 'x-api-key': getKey() } });
+    if (!res.ok) throw new Error('Metrics unavailable');
+    const metrics = new Map(
+      (await res.text())
+        .split('\n')
+        .filter((line) => line.startsWith('featherwa_'))
+        .map((line) => {
+          const [name, value] = line.split(/\s+/);
+          return [name, Number(value)];
+        }),
+    );
+    const get = (name) => metrics.get('featherwa_' + name);
+    document.getElementById('mRss').textContent =
+      (get('process_rss_bytes') / 1048576).toFixed(1) + ' MB';
+    document.getElementById('mHeap').textContent =
+      (get('process_heap_used_bytes') / 1048576).toFixed(1) + ' MB';
+    document.getElementById('mLag').textContent = get('event_loop_lag_ms') + ' ms';
     document.getElementById('mSessions').textContent =
-      r.connectedSessions + ' / ' + r.activeSessions;
+      get('sessions_connected') + ' / ' + get('sessions_active');
   } catch {
-    // ignore until connected
+    for (const id of ['mRss', 'mHeap', 'mLag', 'mSessions']) {
+      document.getElementById(id).textContent = '—';
+    }
   }
 }
 
