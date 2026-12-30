@@ -81,9 +81,9 @@ Once `@featherwa/mcp` is published to npm, you can also run it directly as a pac
 
 On the server, configure a dedicated API key for your AI agent in `FEATHERWA_API_KEYS` and include that exact key in the comma-separated `FEATHERWA_APPROVAL_REQUIRED_API_KEYS` setting. Set a separate random `FEATHERWA_HUMAN_APPROVAL_SECRET` of at least 32 characters. Docker Compose forwards both settings. Never share the approval secret or an unrestricted API key with an agent.
 
-The server rejects outbound REST requests made with a restricted key without a valid approval token, even if the client omits the approval header or sets it to false. Restricted keys currently support approved text sends only; media sends are denied. Existing keys not listed remain unrestricted for trusted automation.
+The server rejects outbound REST requests made with a restricted key without a valid approval token, even if the client omits the approval header or sets it to false. Restricted keys currently support approved text sends only; media sends are denied. Restricted keys also cannot configure/delete webhooks, disconnect, log out, or delete sessions; use a separate trusted operator key. Existing keys not listed remain unrestricted for trusted automation.
 
-- Always keep **manual tool approval** enabled in your MCP client for `send_message`, `create_session`, `connect_session`, and `disconnect_session`. **Never** configure `send_message` for auto-approval.
+- Always keep **manual tool approval** enabled in your MCP client for `send_message`, `create_session`, `connect_session`, and `disconnect_session` (restricted keys cannot disconnect). **Never** configure `send_message` for auto-approval.
 - When `FEATHERWA_MCP_ENABLE_SEND=true` is enabled, `send_message` also requires a short-lived, single-use `approvalToken` issued by a human operator via `POST /v1/human-approvals` using `X-FeatherWA-Human-Approval-Secret` (`FEATHERWA_HUMAN_APPROVAL_SECRET` on the server, never shared with the MCP client).
 - Account pairing must be completed in the trusted Dashboard or local console (`pnpm console`); QR codes are never exposed to MCP tools.
 

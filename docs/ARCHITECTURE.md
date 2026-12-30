@@ -26,7 +26,7 @@ apps/server
 - **`StorageAdapter` & `SqliteStorageAdapter`** (`packages/storage`): Built-in `node:sqlite` (`DatabaseSync`) with WAL mode, prepared statements, explicit migrations, atomic transactions, and **no message history table**.
 - **`EncryptedAuthStore`** (`packages/storage/src/encrypted-auth-store.ts`): Encrypts Baileys `creds` and Signal `keys` (including v7 `message-secret` and `lid-mapping` keys) using AES-256-GCM with session-bound AAD.
 - **`EventBus`** (`packages/core/src/event-bus.ts`): Error-isolated typed pub/sub for internal and webhook consumers.
-- **`WebhookDispatcher`** (`packages/core/src/webhook-dispatcher.ts`): Bounded async queue (`BoundedQueue`), HMAC-SHA256 signatures, `AbortController` timeouts, and exponential retry backoff.
+- **`WebhookDispatcher`** (`packages/core/src/webhook-dispatcher.ts`): Durable SQLite queue, bounded parallel delivery across sessions (default 4 active sessions, at most 1 request per session), HMAC-SHA256 signatures, bounded HTTP timeouts, and exponential retry backoff.
 - **`MessageService`** (`packages/core/src/message-service.ts`): Validates outbound payloads with Zod, checks ownership and `connected` state, and dispatches via `WhatsAppProvider`.
 - **`ResourceMonitor`** (`packages/core/src/resource-monitor.ts`): Tracks RSS, heap, CPU deltas, event loop lag, and session counts.
 

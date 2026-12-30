@@ -275,7 +275,7 @@ describe('API & SessionManager integration (simulated provider)', () => {
     expect(rateRes.status).toBe(429);
   });
 
-  it('rate limits malformed and missing API keys before authentication, ignoring spoofed headers', async () => {
+  it('rate limits only failed authentication, ignoring spoofed headers and preserving valid clients', async () => {
     const logger = createLogger({ level: 'silent' });
     const limitedApp = createApp({
       storage,
@@ -291,7 +291,7 @@ describe('API & SessionManager integration (simulated provider)', () => {
       eventBus,
       logger,
       apiKeys,
-      preAuthRateLimitMaxRequests: 3,
+      authFailureRateLimitMaxRequests: 3,
     });
     expect((await limitedApp.request('/v1/sessions')).status).toBe(401);
     expect(
@@ -314,6 +314,21 @@ describe('API & SessionManager integration (simulated provider)', () => {
     expect(rejected.status).toBe(429);
     expect(Number(rejected.headers.get('Retry-After'))).toBeGreaterThan(0);
     expect((await limitedApp.request('/health')).status).toBe(200);
+    // All callers in this test share the unknown-peer bucket, just like clients behind one proxy.
+    for (let i = 0; i < 5; i++) {
+      expect(
+        (await limitedApp.request('/v1/sessions', { headers: { 'x-api-key': 'key-tenant-1' } }))
+          .status,
+      ).toBe(200);
+    }
+    expect(
+      (await limitedApp.request('/v1/sessions', { headers: { 'x-api-key': 'key-tenant-2' } }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await limitedApp.request('/metrics', { headers: { 'x-api-key': 'key-tenant-2' } })).status,
+    ).toBe(200);
+    expect((await limitedApp.request('/v1/sessions')).status).toBe(429);
   });
 
   it('supports owner-scoped QR, pairing code, idempotent send, and logout', async () => {

@@ -37,3 +37,5 @@ Deliveries are persisted in SQLite (`webhook_deliveries`), retried with exponent
 
 - `GET /v1/sessions/:id/webhook/stats` — pending, delivered, and dead-letter counts
 - `GET /v1/sessions/:id/webhook/dead-letters` — recent failed deliveries
+
+Webhook delivery uses a durable SQLite backlog with bounded concurrency across sessions. Configure `FEATHERWA_WEBHOOK_MAX_CONCURRENCY` (default 4, range 1–64). Only one request per session is active at a time, and a failed event may be retried after a later event; strict ordering across retries is not guaranteed. Delivery remains at-least-once, so consumers must deduplicate event IDs.

@@ -74,6 +74,7 @@ function main(): void {
     logger,
     timeoutMs: env.FEATHERWA_WEBHOOK_TIMEOUT_MS,
     maxRetries: env.FEATHERWA_WEBHOOK_MAX_RETRIES,
+    maxConcurrency: env.FEATHERWA_WEBHOOK_MAX_CONCURRENCY,
     allowedOrigins: allowedWebhookOrigins,
   });
 

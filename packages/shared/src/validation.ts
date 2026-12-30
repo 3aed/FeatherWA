@@ -83,6 +83,7 @@ export const envSchema = z.object({
   FEATHERWA_API_KEYS: z.string().min(1).describe('Comma-separated list of ownerId:apiKey pairs'),
   FEATHERWA_MAX_SESSIONS: z.coerce.number().int().min(1).max(10000).default(50),
   FEATHERWA_WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+  FEATHERWA_WEBHOOK_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(4),
   FEATHERWA_WEBHOOK_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
   FEATHERWA_WEBHOOK_ALLOWED_ORIGINS: z.string().default(''),
   FEATHERWA_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(7),

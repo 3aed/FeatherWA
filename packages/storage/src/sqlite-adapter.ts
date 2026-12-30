@@ -109,6 +109,7 @@ interface PreparedStatements {
   deleteWebhook: StatementSync;
   insertWebhookDelivery: StatementSync;
   getDueWebhookDeliveries: StatementSync;
+  getWebhookPendingCount: StatementSync;
   claimWebhookDelivery: StatementSync;
   markWebhookDelivered: StatementSync;
   scheduleWebhookRetry: StatementSync;
@@ -232,12 +233,33 @@ export class SqliteStorageAdapter implements StorageAdapter {
         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)
       `),
       getDueWebhookDeliveries: db.prepare(`
-        SELECT * FROM webhook_deliveries
-        WHERE (status = 'pending' AND next_attempt_at <= ?)
-           OR (status = 'processing' AND updated_at <= ?)
-        ORDER BY next_attempt_at ASC
+        WITH candidates AS (
+          SELECT d.id, d.next_attempt_at, d.created_at, d.rowid AS sequence,
+            ROW_NUMBER() OVER (
+              PARTITION BY d.session_id
+              ORDER BY d.next_attempt_at, d.created_at, d.rowid
+            ) AS session_rank
+          FROM webhook_deliveries d
+          WHERE (
+            (d.status = 'pending' AND d.next_attempt_at <= ?)
+            OR (d.status = 'processing' AND d.updated_at <= ?)
+          )
+          AND d.session_id NOT IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (
+            SELECT 1 FROM webhook_deliveries active
+            WHERE active.session_id = d.session_id
+              AND active.status = 'processing' AND active.updated_at > ?
+          )
+        )
+        SELECT d.* FROM candidates c
+        JOIN webhook_deliveries d ON d.id = c.id
+        WHERE c.session_rank = 1
+        ORDER BY c.next_attempt_at, c.created_at, c.sequence
         LIMIT ?
       `),
+      getWebhookPendingCount: db.prepare(
+        "SELECT COUNT(*) AS cnt FROM webhook_deliveries WHERE status IN ('pending', 'processing')",
+      ),
       claimWebhookDelivery: db.prepare(`
         UPDATE webhook_deliveries
         SET status = 'processing', updated_at = ?
@@ -593,12 +615,15 @@ export class SqliteStorageAdapter implements StorageAdapter {
     nowMs: number,
     limit: number,
     leaseMs = 60_000,
+    excludedSessionIds: readonly string[] = [],
   ): WebhookDeliveryRecord[] {
     const { db, stmts } = this.requireReady();
     db.exec('BEGIN IMMEDIATE');
     try {
       const rows = stmts.getDueWebhookDeliveries.all(
         nowMs,
+        nowMs - leaseMs,
+        JSON.stringify(excludedSessionIds),
         nowMs - leaseMs,
         limit,
       ) as unknown as WebhookDeliveryRow[];
@@ -615,6 +640,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  public getWebhookPendingCount(): number {
+    const { stmts } = this.requireReady();
+    return Number((stmts.getWebhookPendingCount.get() as { cnt: number }).cnt);
   }
 
   public markWebhookDelivered(id: string): void {
