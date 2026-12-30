@@ -136,14 +136,51 @@ export class FeatherWaClient {
     return res.pairingCode;
   }
 
-  public async sendMessage(sessionId: string, message: OutboundMessage): Promise<MessageReceipt> {
+  public async sendMessage(
+    sessionId: string,
+    message: OutboundMessage,
+    options?: { readonly requireHumanApproval?: boolean; readonly approvalToken?: string },
+  ): Promise<MessageReceipt> {
+    const headers: Record<string, string> = {};
+    if (options?.requireHumanApproval === true) {
+      headers['x-featherwa-require-approval'] = 'true';
+    }
+    if (options?.approvalToken !== undefined) {
+      headers['x-featherwa-approval-token'] = options.approvalToken;
+    }
     const res = await this.request<{ receipt: MessageReceipt }>(
       'POST',
       `/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
       message,
       message.idempotencyKey !== undefined,
+      headers,
     );
     return res.receipt;
+  }
+
+  public async getRecentInboundMessages(
+    sessionId: string,
+    limit = 20,
+  ): Promise<{
+    trustLevel: string;
+    warning: string;
+    sessionId: string;
+    count: number;
+    messages: Array<{
+      messageId: string;
+      sessionId: string;
+      from: string;
+      isGroup: boolean;
+      type: string;
+      text: string;
+      timestamp: number;
+    }>;
+  }> {
+    const clamped = Math.min(50, Math.max(1, Math.floor(limit)));
+    return this.request(
+      'GET',
+      `/v1/sessions/${encodeURIComponent(sessionId)}/inbound-messages?limit=${clamped}`,
+    );
   }
 
   public async upsertWebhook(
@@ -210,6 +247,7 @@ export class FeatherWaClient {
     path: string,
     body?: unknown,
     idempotent = method === 'GET',
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const attempts = idempotent ? this.maxRetries + 1 : 1;
     let lastError: Error | null = null;
@@ -225,6 +263,7 @@ export class FeatherWaClient {
           headers: {
             'x-api-key': this.apiKey,
             ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+            ...(extraHeaders ?? {}),
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
           signal: controller.signal,

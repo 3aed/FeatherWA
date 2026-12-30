@@ -11,6 +11,7 @@ import {
   BaileysProvider,
   ConnectionLifecycleManager,
   EventBus,
+  InboundMessageBuffer,
   MessageService,
   ResourceMonitor,
   SessionManager,
@@ -78,6 +79,11 @@ function main(): void {
   });
   resourceMonitor.start();
 
+  const inboundBuffer = env.FEATHERWA_INBOUND_BUFFER_ENABLED
+    ? new InboundMessageBuffer(eventBus)
+    : undefined;
+  inboundBuffer?.start();
+
   void sessionManager.recoverPersistedSessions();
 
   const app = createApp({
@@ -90,6 +96,10 @@ function main(): void {
     apiKeys,
     enableDocsUi: env.FEATHERWA_ENABLE_DOCS_UI,
     allowedWebhookOrigins,
+    ...(env.FEATHERWA_HUMAN_APPROVAL_SECRET.length > 0
+      ? { humanApprovalSecret: env.FEATHERWA_HUMAN_APPROVAL_SECRET }
+      : {}),
+    ...(inboundBuffer !== undefined ? { inboundBuffer } : {}),
   });
 
   webhookDispatcher.recoverPending();
@@ -117,6 +127,7 @@ function main(): void {
     });
     await webhookDispatcher.stop();
     await sessionManager.shutdown();
+    inboundBuffer?.stop();
     resourceMonitor.stop();
     maintenance.stop();
     storage.close();

@@ -6,3 +6,5 @@ export * from './session-manager.js';
 export * from './message-service.js';
 export * from './webhook-dispatcher.js';
 export * from './resource-monitor.js';
+export * from './human-approval.js';
+export * from './inbound-buffer.js';

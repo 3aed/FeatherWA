@@ -90,6 +90,18 @@ export const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  FEATHERWA_HUMAN_APPROVAL_SECRET: z.string().default(''),
+  FEATHERWA_INBOUND_BUFFER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+});
+
+export const issueHumanApprovalSchema = z.object({
+  sessionId: z.string().min(1),
+  to: z.string().min(5),
+  text: z.string().min(1).max(4096),
+  ttlMs: z.number().int().min(5_000).max(600_000).optional(),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

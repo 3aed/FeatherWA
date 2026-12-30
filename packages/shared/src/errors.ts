@@ -74,3 +74,18 @@ export class ProviderError extends FeatherWAError {
     super(message, 'PROVIDER_ERROR', 502, details);
   }
 }
+
+export class HumanApprovalError extends FeatherWAError {
+  constructor(
+    message: string,
+    code:
+      | 'HUMAN_APPROVAL_REQUIRED'
+      | 'HUMAN_APPROVAL_INVALID'
+      | 'HUMAN_APPROVAL_EXPIRED'
+      | 'HUMAN_APPROVAL_REPLAYED' = 'HUMAN_APPROVAL_REQUIRED',
+    statusCode = 403,
+    details?: Record<string, unknown>,
+  ) {
+    super(message, code, statusCode, details);
+  }
+}
