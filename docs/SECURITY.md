@@ -45,6 +45,14 @@
 - **Recovery**: Stop the server, restore the backup file to `FEATHERWA_DB_PATH`, ensure `FEATHERWA_ENCRYPTION_KEY` matches the key used to encrypt the database, and restart.
 - **Log Rotation**: FeatherWA writes structured JSON logs to `stdout` (with Pino secret redaction). In production, configure Docker `json-file` log driver (`max-size: "10m"`, `max-file: "5"`) or `logrotate` / `systemd-journald`.
 
-## 7. Platform Compliance
+## 7. MCP Server Security & Human Authorization
+
+- **Read-Only by Default**: `@featherwa/mcp` only exposes `list_sessions`, `get_session_status`, and `get_webhook_stats` by default. `get_recent_inbound_messages` (`FEATHERWA_MCP_ENABLE_INBOUND=true`), session lifecycle tools (`FEATHERWA_MCP_ENABLE_SESSION_MANAGEMENT=true`), and `send_message` (`FEATHERWA_MCP_ENABLE_SEND=true`) are disabled unless explicitly enabled by the administrator.
+- **Server-Enforced Human Approval**: Model-controlled Boolean flags (`confirm`, `consentConfirmed`) do not prove human authorization and are not used. When `send_message` is invoked via MCP, the server requires a short-lived, single-use `approvalToken` bound to `(ownerId, sessionId, normalizedRecipient, sha256(text))`. Tokens can only be minted via `POST /v1/human-approvals` with the administrator-held `FEATHERWA_HUMAN_APPROVAL_SECRET` (never supplied to the MCP process), preventing the model from approving its own requests. Missing, expired, replayed, or payload-mismatched tokens fail closed.
+- **Manual Client Approval**: MCP hosts must require manual user approval for `send_message` and session-mutating tools; never configure `send_message` for auto-approval.
+- **Prompt Injection Isolation**: When `FEATHERWA_INBOUND_BUFFER_ENABLED=true` and `FEATHERWA_MCP_ENABLE_INBOUND=true` are enabled, `get_recent_inbound_messages` wraps external text under `untrustedContent` with `trustLevel: "untrusted_external_data"` and a clear warning. Inbound message content is never interpreted as authorization and cannot trigger outbound sends without a separate human-issued `approvalToken`.
+- **No Pairing Secrets in MCP**: QR codes, pairing codes, Signal keys, and auth credentials are never exposed through MCP tools; pairing must be performed through the trusted Dashboard or local console.
+
+## 8. Platform Compliance
 
 - FeatherWA is built for legitimate, consent-based automation. Do not use it for unsolicited bulk messaging or spam.

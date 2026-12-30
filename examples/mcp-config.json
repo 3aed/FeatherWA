@@ -2,10 +2,13 @@
   "mcpServers": {
     "featherwa": {
       "command": "node",
-      "args": ["packages/mcp/dist/cli.js"],
+      "args": ["/ABSOLUTE/PATH/TO/FeatherWA/packages/mcp/dist/cli.js"],
       "env": {
         "FEATHERWA_URL": "http://127.0.0.1:3000",
-        "FEATHERWA_API_KEY": "replace-with-strong-api-key"
+        "FEATHERWA_API_KEY": "",
+        "FEATHERWA_MCP_ENABLE_SEND": "false",
+        "FEATHERWA_MCP_ENABLE_INBOUND": "false",
+        "FEATHERWA_MCP_ENABLE_SESSION_MANAGEMENT": "false"
       }
     }
   }

@@ -9,8 +9,14 @@ All notable changes to FeatherWA are documented in this file.
 - Baileys `getMessage` implementation backed by AES-256-GCM encrypted `message_retry_cache` (lossless protobuf serialization, bounded retention, strict session isolation).
 - Durable SQLite `idempotency_records` with canonical request fingerprinting, synchronous in-flight deduplication, `409 IDEMPOTENCY_CONFLICT`, and ambiguous network failure protection (`409 AMBIGUOUS_SEND_STATE`).
 - Administrator-only `FEATHERWA_WEBHOOK_ALLOWED_ORIGINS` opt-in allowlist for local webhook destinations (exact scheme/host/port, metadata still blocked, never applied to media downloads).
+- Server-enforced single-use `POST /v1/human-approvals` interface (`FEATHERWA_HUMAN_APPROVAL_SECRET`) binding MCP outbound messages to exact `(ownerId, sessionId, recipient, sha256(text))`.
+- Opt-in bounded `InboundMessageBuffer` (`FEATHERWA_INBOUND_BUFFER_ENABLED`) and `GET /v1/sessions/:id/inbound-messages` endpoint with explicit `untrusted_external_data` isolation.
+- Optional MCP tools `get_recent_inbound_messages`, `create_session`, `connect_session`, and `disconnect_session` (all disabled by default).
 
 ### Changed
+
+- Made `@featherwa/mcp` read-only by default, removed model-controlled `confirm`/`consentConfirmed` booleans from `send_message`, and required `approvalToken` plus manual client approval.
+- Updated `examples/mcp-config.json` and `docs/GETTING_STARTED.md` with portable absolute-path examples (Windows, Linux, macOS) and post-publish npm execution instructions.
 
 - Added hourly periodic storage maintenance (`pruneIdempotencyRecords`, `pruneRetryMessages`, `pruneWebhookDeliveries`) with startup execution, `unref()` timer, safe error handling, and graceful shutdown cancellation while protecting active `in_flight` idempotency operations.
 - Updated `SqliteStorageAdapter.clearAuthState(sessionId)` to atomically delete `message_retry_cache` records for the logged-out session while preserving other sessions and disconnect state.
